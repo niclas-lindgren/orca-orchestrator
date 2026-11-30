@@ -155,6 +155,8 @@ For a replacement, first prove the old dispatch terminal and unbind it exactly. 
 
 ## Resuming after a lost coordinator or worker
 
+Read [resuming workers](../orca-flow/references/resuming-workers.md) before recovery, including when only an old branch remains. Worktree creation and dependency installation are not worker readiness. Never report work resumed until worker readiness, the final guard binding and the continuation handoff are confirmed. If launch is blocked, stop and report; do not take over implementation.
+
 A bound dispatch blocks `claim`, `release` and `recover` for everyone but the exact owner and run that bound it, so a new coordinator cannot reach the issue by claiming. Use:
 
 ```text
@@ -162,7 +164,7 @@ GUARD orca resume-report --issue ISSUE
 GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN --ttl-min 30
 ```
 
-`adopt` needs the old lease to be expired or handed over (`GUARD auto handover` by the old coordinator) and keeps the native binding, which the new coordinator now owns. It transfers the issue lease only; bind to the native Run itself with `"$ORCA" orchestration run-use --id NATIVE_RUN`. Then follow `recommendation`: attach to a live worker, or, only for a dispatch `worker-list` shows with `liveness: exited`, unbind it exactly and retry on the same Task with `--retry-of`, passing the report's `specPreface` in the spec. `liveness: unverifiable` is not exited: inspect with `worker-show` and stop. Founder approvals are not inherited.
+`adopt` needs the old lease to be expired or handed over (`GUARD auto handover` by the old coordinator) and keeps the native binding, which the new coordinator now owns. It transfers the issue lease only; bind to the native Run itself with `"$ORCA" orchestration run-use --id NATIVE_RUN`. Then follow `recommendation`: attach to a live worker, or, only for a dispatch `worker-list` shows with `liveness: exited`, unbind it exactly and retry on the same Task with `--retry-of`, sending the report's `specPreface` as a continuation handoff to the confirmed dispatch (a retry retains its original Task spec). `liveness: unverifiable` is not exited: inspect with `worker-show` and stop. Founder approvals are not inherited.
 
 ## Worker handoff gate
 
@@ -189,7 +191,7 @@ Parallelism ends at review. Process one issue at a time through the full guarded
 3. Open a fresh ChatGPT review chat with `GUARD orca review-open`; send repository, issue, PR, and exact head SHA.
 4. Treat timeout, silence, stale SHA, or ambiguous response as not approved.
 5. Before each repair call `GUARD auto repair-record --issue ... --pr ... --head ... --findings-file ...`.
-6. Apply or dispatch repairs on the same Task, run the full configured gate, push, and request a new review of the new head.
+6. Dispatch code/test repairs and merge-conflict resolution to the worker through native recovery/follow-up on the existing Task lineage. Require the worker to run the full configured gate and push, then request a new review of the new head. Never edit or commit the worker's implementation from the coordinator.
 7. Wait for required CI with bounded polling.
 8. Repeat merge authority and call `GUARD orca verify-head --issue ISSUE --owner OWNER --run RUN_ID --pr PR`.
 9. Immediately squash-merge with `gh pr merge --match-head-commit VERIFIED_HEAD`. Any head/base change invalidates verification.

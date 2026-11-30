@@ -110,11 +110,13 @@ Native Orca, not the guard adapter, creates the worktree:
 
 Record the returned worktree selector and absolute path. If launch receipt is ambiguous, replay only with the same `--retry-launch` operation id. Refuse a dirty reused worktree or unexpected branch; preserve it for recovery.
 
-Run all implementation, commits, pushes, and PR commands from the returned worktree.
+Launch a supervised worker in the returned worktree using the fleet skill's [guarded launch sequence](../orca-fleet/SKILL.md#start-one-worker-per-issue): create the native Run/Task, bind provisionally before launch, confirm the worker is ready and finalize its binding. Worktree creation and dependency installation alone do not launch an agent. All implementation, commits, pushes, and PR commands belong to that worker, not the coordinator.
 
 ## Resume or take over an issue
 
 Use this when an issue already has a lease row, worktree, branch, worker or PR: the earlier agent died, the lease lapsed, or another coordinator is handing the issue over. Never "pick up from the branch" by editing it yourself, and never create a second worktree.
+
+Read [resuming workers](references/resuming-workers.md) before recovery. It applies after branch/worktree recreation as well as to existing dispatches. Never report work resumed until worker readiness, the final guard binding and the continuation handoff are confirmed. If launch is blocked, stop and report; do not take over implementation.
 
 1. Inspect, read-only: `GUARD orca resume-report --issue ISSUE`. Act on `recommendation`; `UNRELIABLE`, `LEASE_LIVE`, `WORKER_UNVERIFIABLE`, `BINDING_UNRESOLVED` and `RUN_TERMINAL` mean stop and report.
 2. Take the run under your own identity. Name the run you inspected:
@@ -125,9 +127,10 @@ Use this when an issue already has a lease row, worktree, branch, worker or PR: 
    Founder approvals given to the old session are **not** inherited; ask again.
 3. Follow the recommendation:
    - `ATTACH_LIVE_WORKER`: do not start another worker. Bind to the old native Run with `"$ORCA" orchestration run-use --id NATIVE_RUN` so its mail reaches you (verified: a `worker_done` from a dead coordinator's worker is readable by a newly bound coordinator), then `worker-show` and, for a Pi worker, `send --to dispatch:ID` to brief it. For a non-Pi worker follow the harness migration procedure instead of reopening it. `send` to a finished worker reopens it as a follow-up Task.
+   - `WORKER_COMPLETED`: verify the existing handoff and proceed to review/merge if implementation is complete. If repairs are justified, follow the shared resuming-workers procedure for native follow-up; do not retry a successful Task as a failed start or repair it yourself.
    - `RESTART_WORKER_ON_SAME_TASK`: unbind the exact dead dispatch, bind `pending:REQ`, then `worker-start --task TASK --retry-of DISPATCH --worktree id:WORKTREE --agent "$WORKER_AGENT" --retry-request REQ`, as in `orca-fleet`. This is Orca's retry path, not a second one: after Orca's breaker trips, only the user reopens the Task.
    - `LAUNCH_WORKER_IN_EXISTING_WORKTREE`: `worker-start --spec ... --worktree id:WORKTREE --agent "$WORKER_AGENT"`, with the `specPreface` lines from the report so the worker continues the existing commits and uncommitted work instead of restarting. Do not use `new-child`.
-   - `RECREATE_WORKTREE_FOR_BRANCH`: the branch has no registered worktree. Pass `--branch BRANCH --base-branch BRANCH`: verified on Orca 1.4, `--branch` alone creates a **new** branch from the default base (often suffixed `-2`) and leaves the existing commits behind. Confirm `result.worktree.branch` and its head before working; stop on a suffixed name.
+   - `RECREATE_WORKTREE_FOR_BRANCH`: the branch has no registered worktree. Pass `--branch BRANCH --base-branch BRANCH`: verified on Orca 1.4, `--branch` alone creates a **new** branch from the default base (often suffixed `-2`) and leaves the existing commits behind. Confirm `result.worktree.branch` and its head before working; stop on a suffixed name. Then continue the shared resuming-workers procedure: inspect the original native identities and attach or launch a worker in this exact worktree. Setup completion is not worker readiness.
    - `CLEANUP`: a PR is merged; go to cleanup.
 4. Before leaving, hand a live run to the next coordinator with `GUARD auto handover`, not by letting the lease lapse.
 
@@ -141,11 +144,9 @@ GUARD auto auth-check --issue ISSUE --phase plan --owner OWNER --run RUN_ID
 
 If the result requires founder/user input, stop, preserve evidence, and do not reinterpret silence as approval. After explicit approval use `founder-resume`, then repeat the authority check.
 
-Read the issue and comments using `gh api`, inspect relevant code, implement the smallest complete solution, and add regression tests. Preserve repository boundaries and unrelated user changes.
+The worker reads the issue and comments using `gh api`, inspects relevant code, implements the smallest complete solution, and adds regression tests. It preserves repository boundaries and unrelated user changes. The coordinator supervises and must not edit the worker's code/tests, resolve its merge conflicts, or commit repairs itself.
 
-Run the configured gate exactly. Do not substitute a weaker test command.
-
-Commit, push `agent/issue-ISSUE`, and open or update one PR that closes the issue.
+Require the worker to run the configured gate exactly; do not substitute a weaker test command. Require its committed, pushed `agent/issue-ISSUE` head and one PR that closes the issue. Verify the handoff before independent review.
 
 ## Fresh independent review
 
@@ -160,7 +161,7 @@ Every merge attempt requires a fresh ChatGPT review of the current PR head.
    ```text
    GUARD auto repair-record --issue ISSUE --owner OWNER --run RUN_ID --pr PR --head SHA --findings-file FILE
    ```
-6. Fix valid findings, rerun the full gate, push, and start a **new review chat** for the new head. Never self-approve or reuse an old verdict.
+6. Dispatch valid findings to the worker through native recovery/follow-up on the existing Task lineage. Require its full gate and pushed head, then start a **new review chat** for the new head. Never repair code/tests from the coordinator, self-approve or reuse an old verdict.
 
 Respect the repair cap reported by the ledger. On exhaustion, stop and request a decision.
 
@@ -189,7 +190,7 @@ If GitHub or the head changes after verification, verify again. Never force merg
 
 After confirming the merge:
 
-1. Unbind any native fleet dispatch first; a single-flow worktree has no dispatch binding.
+1. Confirm the worker is terminal and unbind its exact native dispatch first (including a single-flow worker).
 2. Call `GUARD orca cleanup --issue ISSUE`. Cleanup checks merged PR, cleanliness, and live holders, then delegates removal and branch deletion to `orca worktree rm --delete-branch`; native Orca must prove deletion safe.
 3. Delete only review chats recorded for this issue (`orca tab list` remains the source of truth for open tabs; the record is provenance — which run and head a chat belongs to) (`resume-report` lists them as `reviewChats`, including a lost coordinator's). Write the expected chat identity to a file and call `GUARD orca review-delete --page PAGE --message-file FILE [--project-id ID]`. A mismatch must refuse deletion. After a confirmed deletion run `GUARD auto review-forget --issue ISSUE --owner OWNER --run RUN_ID --url CONVERSATION_URL`.
 4. Release the lease last (chat bookkeeping needs the lease holder):

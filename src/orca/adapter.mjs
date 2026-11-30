@@ -49,7 +49,9 @@ export function buildDispatchPlan({ issue, title, owner, runId, repoRoot, stateD
       authCheck: [...auto, "auth-check", "--issue", String(issue), "--phase", "plan", "--owner", owner, "--run", runId],
       status: [orca, "status", "--json"],
       worktreeShow: [orca, "worktree", "show", "--worktree", `path:${worktree}`, "--json"],
-      runCreate: [orca, "orchestration", "run-create", "--objective", `Deliver issue #${issue}: ${title}`, "--json"],
+      // --task selects the existing Task's owning Run in native Orca. A retry
+      // must not create a new Run and detach the coordinator from that lineage.
+      runCreate: retryOf ? null : [orca, "orchestration", "run-create", "--objective", `Deliver issue #${issue}: ${title}`, "--json"],
       // A retry reuses the dead dispatch's Task; a fresh dispatch lets Orca create one.
       workerStart: [
         orca, "orchestration", "worker-start",
@@ -220,10 +222,12 @@ export function dispatch(
   const claim = claimRecord(plan, { resumeFromRunId });
   if (!claim.ok) return { ok: false, code: claim.code, recordFile: claim.recordFile, existing: claim.existing, steps };
 
-  const runCreate = call("runCreate", plan.commands.runCreate, cwd);
-  if (runCreate.result.status !== 0 || !isConfirmedReceipt(runCreate.parsed)) {
-    writeRecord(plan, "unconfirmed", { failedStep: "runCreate" });
-    return { ok: false, code: runCreate.result.status !== 0 ? "RUNCREATE_FAILED" : "RUNCREATE_UNVERIFIED", steps };
+  if (plan.commands.runCreate) {
+    const runCreate = call("runCreate", plan.commands.runCreate, cwd);
+    if (runCreate.result.status !== 0 || !isConfirmedReceipt(runCreate.parsed)) {
+      writeRecord(plan, "unconfirmed", { failedStep: "runCreate" });
+      return { ok: false, code: runCreate.result.status !== 0 ? "RUNCREATE_FAILED" : "RUNCREATE_UNVERIFIED", steps };
+    }
   }
 
   // Re-read the lease immediately before the worker starts, so a lease lost during

@@ -97,6 +97,31 @@ describe("native Orca boundary", () => {
   });
 });
 
+describe("worker-only resumption", () => {
+  const resume = readFileSync(join(root, "skills", "orca-flow", "references", "resuming-workers.md"), "utf8");
+
+  it("routes both skills through a confirmed launch rather than setup or coordinator implementation", () => {
+    for (const text of [flow, fleet]) {
+      expect(text).toContain("references/resuming-workers.md");
+      expect(text).toContain("Never report work resumed until worker readiness, the final guard binding and the continuation handoff are confirmed");
+      expect(text).toContain("If launch is blocked, stop and report; do not take over implementation");
+    }
+    expect(flow).toContain("Then continue the shared resuming-workers procedure");
+    expect(flow).not.toContain("a single-flow worktree has no dispatch binding");
+    expect(fleet).not.toContain("Apply or dispatch repairs");
+    expect(resume).toContain("intermediate step, never a completed resume");
+    expect(resume).toContain("Never resume implementation in the coordinator");
+  });
+
+  it("preserves lineage, exit proof, guarded binding and readiness on retries", () => {
+    for (const required of ["liveness: unverifiable", "same owning Run and unfinished Task", "pending:START_REQUEST", "--retry-of OLD_DISPATCH", "--retry-request START_REQUEST", "confirmed `ready`", "finalize the guard binding", "agent_readiness", "worker-read", "same request id", "successfully completed Task", "original spec", "acknowledge the handoff"]) {
+      expect(resume.toLowerCase()).toContain(required.toLowerCase());
+    }
+    expect(resume).toContain("Founder approval is not inherited");
+    expect(resume).toContain("exact-head verification");
+  });
+});
+
 describe("orca-fleet delegated review", () => {
   const delegated = () => readFileSync(join(root, "skills", "orca-fleet", "references", "delegated-review.md"), "utf8");
 

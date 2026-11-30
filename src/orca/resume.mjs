@@ -158,11 +158,18 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
   }
   if (worktree) {
     const sel = worktree.id ? `id:${worktree.id}` : `path:${worktree.path}`;
+    if (binding && bound?.class === "dead" && bound.state === "succeeded") {
+      return {
+        code: "WORKER_COMPLETED",
+        reason: "the bound worker completed successfully; verify its handoff and continue review/merge, or use a native follow-up for justified repairs, never retry a successful Task as a failed start",
+        next: () => [...adopt, `${NATIVE} worker-show --dispatch ${binding.dispatchId} --json`, "# Follow skills/orca-flow/references/resuming-workers.md for review or a justified repair follow-up; do not implement from the coordinator.", ...native(bound)],
+      };
+    }
     if (binding && bound?.class === "dead") {
       return {
         code: "RESTART_WORKER_ON_SAME_TASK",
         reason: "the bound worker provably exited; retry on the same Task in the existing worktree",
-        next: () => [...adopt, `GUARD auto unbind-native --issue <n> --owner NEW_OWNER --run NEW_RUN --dispatch ${binding.dispatchId}`, `GUARD auto bind-native ... --task ${binding.taskId} --dispatch pending:<REQ> --worktree ${sel}`, `${NATIVE} worker-start --task ${binding.taskId} --retry-of ${binding.dispatchId} --worktree ${sel} --agent <agent> --retry-request <REQ>  # spec preface: specPreface`, ...native(bound)],
+        next: () => [...adopt, `GUARD auto unbind-native --issue <n> --owner NEW_OWNER --run NEW_RUN --dispatch ${binding.dispatchId}`, `GUARD auto bind-native ... --task ${binding.taskId} --dispatch pending:<REQ> --worktree ${sel}`, `${NATIVE} worker-start --task ${binding.taskId} --retry-of ${binding.dispatchId} --worktree ${sel} --agent <agent> --retry-request <REQ>  # Task spec is retained; send specPreface as a continuation handoff to the confirmed dispatch`, ...native(bound)],
       };
     }
     if (binding) {
@@ -182,6 +189,7 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
         ...adopt,
         `ORCA worktree create --name issue-<n> --branch ${branch} --base-branch ${branch} --issue <n> --parent-worktree current --setup inherit --json`,
         `# then confirm result.worktree.branch is refs/heads/${branch} and its head is the branch's last commit; stop if the name is suffixed such as ${branch}-2`,
+        "# Worktree creation and dependency setup do not resume an agent. Continue with skills/orca-flow/references/resuming-workers.md: inspect native Run/Task/dispatch liveness, attach or launch in this exact worktree, and confirm readiness plus the final guard binding. Do not implement from the coordinator; report a blocker if launch cannot be confirmed.",
       ],
     };
   }

@@ -165,6 +165,18 @@ describe("resume report", () => {
     rmSync(path, { recursive: true, force: true });
   });
 
+  it("keeps successful Tasks completed instead of recommending a failed-start retry", () => {
+    const path = addWorktree();
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 7, owner: "a", runId: "r1", now: T0 });
+    bindNativeWorker(db, { issue: 7, owner: "a", runId: "r1", nativeRunId: "n", taskId: "task_1", dispatchId: "ctx_1", worktree: "id:wt", now: T0 });
+    const r = report(db, world({ workers: [{ dispatchId: "ctx_1", taskId: "task_1", state: "succeeded", liveness: "exited", workspace: `repo::${path}` }] }));
+    expect(r.recommendation).toBe("WORKER_COMPLETED");
+    expect(r.next.join("\n")).not.toContain("--retry-of");
+    expect(r.reason).toContain("native follow-up");
+    rmSync(path, { recursive: true, force: true });
+  });
+
   it("recreates a worktree for an existing branch with --base-branch, keeping its commits", () => {
     // A branch with a commit but no registered worktree: exactly the state that
     // makes `--branch` alone silently start from the default base.
@@ -175,6 +187,11 @@ describe("resume report", () => {
     expect(r).toMatchObject({ recommendation: "RECREATE_WORKTREE_FOR_BRANCH", worktree: null, branchExists: true });
     expect(r.next.join("\n")).toContain("--base-branch agent/issue-7");
     expect(r.reason).toMatch(/new branch from the default base/i);
+    const continuation = r.next.at(-1);
+    expect(continuation).toContain("resuming-workers.md");
+    expect(continuation).toContain("attach or launch in this exact worktree");
+    expect(continuation).toContain("confirm readiness plus the final guard binding");
+    expect(continuation).toContain("Do not implement from the coordinator");
     expect(branch).toBe("main");
   });
 

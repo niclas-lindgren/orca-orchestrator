@@ -524,13 +524,21 @@ function autoResume({ repoRoot, stateDir, exec, at, config, recon, free }) {
       skipped.push({ issue, reason: "issue unreadable" });
       continue;
     }
+    // Re-discover before adopting: the worktree can live outside the legacy
+    // .worktrees directory, or have disappeared since reconciliation. Never
+    // guess a placement for a retry of an existing Task.
+    const found = resolveIssueWorktree(repoRoot, issue, exec);
+    if (!found.ok) {
+      skipped.push({ issue, reason: `resume worktree unavailable: ${found.code}` });
+      continue;
+    }
     const runId = randomUUID();
     const adopt = execJson(exec, auto[0], [...auto.slice(1), "adopt", "--issue", String(issue), "--owner", config.owner, "--run", runId, "--from-run", entry.runId, "--ttl-min", String(config.leaseTtlMin)], repoRoot);
     if (!adopt.ok) {
       skipped.push({ issue, reason: `adopt refused: ${adopt.error}` });
       continue;
     }
-    const plan = buildDispatchPlan({ issue, title, owner: config.owner, runId, repoRoot, stateDir, agent: config.agent, retryOf: { taskId, dispatchId } });
+    const plan = buildDispatchPlan({ issue, title, owner: config.owner, runId, repoRoot, stateDir, agent: config.agent, worktree: found.path, retryOf: { taskId, dispatchId } });
     const readLeaseRuns = () => execJson(exec, auto[0], [...auto.slice(1), "status", "--issue", String(issue)], repoRoot).value?.runs ?? [];
     const receipt = dispatch(plan, { exec, cwd: plan.worktree, readLeaseRuns, now: () => at, resumeFromRunId: entry.runId });
     // The attempt is counted whether or not it started, and a refused start is

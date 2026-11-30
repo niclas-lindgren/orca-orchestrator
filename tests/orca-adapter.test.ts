@@ -270,6 +270,7 @@ describe("orca adapter", () => {
       expect(receipt.ok).toBe(true);
       const start = retry.commands.find((c) => c.name === "workerStart")!;
       expect(start.args).toEqual(expect.arrayContaining(["--task", "task_1", "--retry-of", "ctx_dead"]));
+      expect(retry.calls).not.toContain("runCreate");
       expect(start.args).not.toContain("--spec");
       expect(JSON.parse(readFileSync(recordPath(), "utf8"))).toMatchObject({ runId: "run-2", state: "started", resumeRetries: 0 });
     });

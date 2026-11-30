@@ -26,12 +26,20 @@ function world(opts: { issues?: Issue[]; closed?: number[]; prs?: number[]; verd
     orcaListDown: false,
     startOutcome: "ready" as "ready" | "fail",
     adoptRefused: false,
+    worktreePaths: new Map<number, string>(),
+    discoveryFails: false,
+    worktreesMissing: false,
     calls: [] as string[],
     workerStarts: [] as Array<{ args: string[]; retryOf: string | null; task: string | null }>,
   };
   const out = (value: unknown, status = 0) => ({ status, stdout: JSON.stringify(value), stderr: "" });
   const exec = (command: string, args: string[]) => {
     const flag = (name: string) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined) as string;
+    if (command === "git" && args.join(" ") === "worktree list --porcelain") {
+      if (state.discoveryFails) return { status: 1, stdout: "", stderr: "git unavailable" };
+      const issues = new Set([...state.leases.map((l) => l.issue), ...state.issues.map((i) => i.number)]);
+      return { status: 0, stdout: state.worktreesMissing ? "" : [...issues].map((issue) => `worktree ${state.worktreePaths.get(issue) ?? `/repo/.worktrees/issue-${issue}`}\nHEAD abc\nbranch refs/heads/agent/issue-${issue}\n`).join("\n"), stderr: "" };
+    }
     if (command === "node") {
       const sub = args[2]; // the fake mirrors the real argv shape: node <bin> auto <sub> ...
       state.calls.push(`auto ${sub}`);
@@ -222,6 +230,30 @@ describe("dispatcher tick", () => {
       expect(written.dispatchReceipt.result.dispatchId).not.toBe("ctx_dead");
       expect(written.dispatchReceipt.result.dispatchId).toMatch(/^ctx_/);
       expect(w.state.leases[0]).toMatchObject({ owner: "dispatcher", lease_expires_at: NOW + 3_600_000 });
+    });
+
+    it("retries in the discovered native worktree rather than the legacy path", async () => {
+      enable({ autoResume: true });
+      const w = world();
+      seed(w);
+      const path = "/native workspaces/project/issue-5";
+      w.state.worktreePaths.set(5, path);
+      w.state.workers[0].workspace = `ep::${path}`;
+      expect((await run(w)).outcome).toBe("AUTO_RESUMED");
+      expect(w.state.workerStarts[0].args).toEqual(expect.arrayContaining(["--worktree", `id:ep::${path}`]));
+      expect(w.state.calls).not.toContain("orca orchestration run-create");
+    });
+
+    it.each([false, true])("does not adopt or launch when resume worktree discovery is unavailable (failed=%s)", async (failed) => {
+      enable({ autoResume: true });
+      const w = world();
+      seed(w);
+      w.state.discoveryFails = failed;
+      w.state.worktreesMissing = !failed;
+      const report = await run(w);
+      expect(report.skipped).toContainEqual({ issue: 5, reason: `resume worktree unavailable: ${failed ? "WORKTREE_DISCOVERY_FAILED" : "WORKTREE_NOT_FOUND"}` });
+      expect(w.state.calls).not.toContain("auto adopt");
+      expect(w.state.workerStarts).toHaveLength(0);
     });
 
     it("stops at the retry bound", async () => {

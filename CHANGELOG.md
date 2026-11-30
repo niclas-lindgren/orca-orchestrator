@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.4.4 - 2026-11-30
+
+- Complete the old-branch/worktree resume procedure: restoration and dependency setup must lead to an attached or confirmed-ready worker, a finalized guard binding and a continuation handoff, or an explicit launch blocker. Coordinators no longer implement, resolve merge conflicts or commit worker repairs themselves.
+- Share resume guidance across flow and fleet, preserving existing branches/edits, native Run/Task lineage, liveness proof, same-Task retries, successful-task follow-ups, authority and exact-head review safeguards. Clarify that retries retain their Task spec and receive continuation context through native messaging.
+- Fix automatic resume to use the discovered native worktree path and refuse missing/unreadable placement before adoption. Retry dispatches no longer create an unrelated native Run.
+- Add regression coverage for resume guidance, non-legacy worktree placement, failed discovery and retry lineage.
+
 ## 0.4.3 - 2026-11-25
 
 - Require user-facing package changes to include a version bump and versioned changelog before final review; document this for repository agents and the `orca-improve` proposer.
