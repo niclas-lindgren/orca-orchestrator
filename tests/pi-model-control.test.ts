@@ -43,7 +43,8 @@ async function receiverFixture() {
   const entries: any[] = [];
   let idle = true, pending = false, sessionId = "pi-session", alive = true;
   const ctx: any = { cwd: f.cwd, model: { provider: "p", id: "first" }, isIdle: () => idle, hasPendingMessages: () => pending,
-    modelRegistry: { find: vi.fn((provider, id) => id === "missing" ? undefined : ({ provider, id })) },
+    modelRegistry: { find: vi.fn((provider, id) => id === "missing" ? undefined : ({ provider, id })),
+      getAvailable: () => ["p/first", "q/second", "r/third"].map((key) => ({ provider: key.split("/")[0], id: key.split("/")[1] })) },
     sessionManager: { getSessionId: () => sessionId, getEntries: () => entries, getBranch: () => entries } };
   const pi: any = { getThinkingLevel: () => "medium", appendEntry: vi.fn((customType, data) => entries.push({ type: "custom", customType, data: structuredClone(data) })),
     setModel: vi.fn(async (model) => { ctx.model = model; return true; }) };
@@ -225,6 +226,30 @@ describe("explicit configurable policy; no fallback engine", () => {
     expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(2);
     await modelPolicy(f.pi, f.ctx, { ...f.identity, generation: 2 });
     expect(f.ctx.ui.input).toHaveBeenCalledTimes(2);
+  });
+  it("refuses a model the account cannot use, even when the catalogue knows it", async () => {
+    const f = await receiverFixture();
+    f.ctx.hasUI = true;
+    f.ctx.ui = { input: vi.fn(async () => "p/first,openai/gpt-4o"), confirm: vi.fn(async () => true) };
+    // find() would accept it; only the authenticated, available set may enter a fallback order.
+    await expect(modelPolicy(f.pi, f.ctx, f.identity)).rejects.toMatchObject({ code: "MODEL_NOT_FOUND" });
+    expect(f.ctx.ui.confirm).not.toHaveBeenCalled();
+    expect(f.entries).toHaveLength(0);
+  });
+  it("lists exactly the available models so a vendor name is never guessed into an ID", async () => {
+    const handlers = new Map();
+    const tools: any[] = [];
+    registerModelControl({ on: vi.fn((name, fn) => handlers.set(name, fn)), registerTool: (tool: any) => tools.push(tool), registerCommand: vi.fn() } as any);
+    const tool = tools.find((t) => t.name === "orca_worker_model");
+    const ctx: any = { modelRegistry: { getAvailable: () => [{ provider: "q", id: "b" }, { provider: "p", id: "a" }, { provider: "p", id: "c" }] } };
+    const all = await tool.execute("id", { action: "available" }, undefined, undefined, ctx);
+    expect(all.details).toMatchObject({ ok: true, count: 3, models: ["p/a", "p/c", "q/b"] });
+    const one = await tool.execute("id", { action: "available", provider: "p" }, undefined, undefined, ctx);
+    expect(one.details.models).toEqual(["p/a", "p/c"]);
+    const none = await tool.execute("id", { action: "available", provider: "openai" }, undefined, undefined, ctx);
+    expect(none.details).toMatchObject({ ok: true, count: 0, models: [] });
+    const missing = await tool.execute("id", { action: "status" }, undefined, undefined, ctx);
+    expect(missing.details).toMatchObject({ ok: false, code: "INVALID_DISPATCH" });
   });
   it("switches after a rate limit using prior approval without another UI prompt", async () => {
     const f = await receiverFixture();

@@ -97,6 +97,44 @@ describe("native Orca boundary", () => {
   });
 });
 
+describe("hard rules for weaker coordinator models", () => {
+  const rules = readFileSync(join(root, "skills", "orca-flow", "references", "hard-rules.md"), "utf8");
+
+  it("puts the same short non-negotiable rules at the top of both skills", () => {
+    for (const text of [flow, fleet]) {
+      const head = text.indexOf("**Hard rules for launching and recovering workers**");
+      expect(head).toBeGreaterThan(-1);
+      // Before any procedure section, so a model reads them first.
+      expect(head).toBeLessThan(text.search(/## (Worker harness|Mandatory preflight)/));
+      for (const rule of [
+        "Never use `orca agent launch`", "run `GUARD orca launch-check --issue ISSUE`", "`BLOCK` means stop and report",
+        "One issue is one worktree, one Task and one live worker", "Two issues never share a worktree",
+        "A failed or timed-out start is **not** a dead agent", "Never guess flags", "Never invent a model",
+        "A vendor name is not a model", "orca_worker_model({ action: \"available\" })", "At most two launch attempts",
+      ]) expect(text).toContain(rule);
+    }
+  });
+
+  it("covers every observed weak-model failure with an explicit rule", () => {
+    for (const rule of [
+      "`orca agent launch`", "worker-start --prompt", "worker-start --from", "worker-start --terminal",
+      "Never create a second Task", "healthy agent idle at its prompt", "`agent-interactive-prompt`",
+      "Only `liveness: exited` proves exit", "run that command's `--help` **once**", "`model_not_in_accessible_catalog`",
+      "A model that a provider rejects is not a rate limit", "At most **two** launch attempts", "Stopping and reporting is always allowed",
+    ]) expect(rules).toContain(rule);
+    expect(rules).not.toMatch(/hockey|campsty|camping|region-viken|RVV/i);
+  });
+
+  it("requires launch-check in fleet launch and recovery, and a distinct worktree per issue", () => {
+    const launch = fleet.slice(fleet.indexOf("## Start one worker per issue"));
+    expect(launch.indexOf("launch-check")).toBeGreaterThan(launch.indexOf("pending:START_REQUEST"));
+    expect(launch.indexOf("launch-check")).toBeLessThan(launch.indexOf("orchestration worker-start"));
+    expect(fleet).toContain("Each issue in the wave must have a **different** worktree");
+    expect(fleet).toContain("WORKTREE_IN_USE");
+    expect(readFileSync(join(root, "skills", "orca-flow", "references", "resuming-workers.md"), "utf8")).toContain("launch-check");
+  });
+});
+
 describe("worker-only resumption", () => {
   const resume = readFileSync(join(root, "skills", "orca-flow", "references", "resuming-workers.md"), "utf8");
 

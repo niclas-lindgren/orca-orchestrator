@@ -5,6 +5,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { peekConfig } from "../config.mjs";
+import { worktreeKey } from "./worktrees.mjs";
 
 export const STATES = [
   "DISCOVERED",
@@ -332,6 +333,11 @@ export function bindNativeWorker(db, { issue, owner, runId, nativeRunId, taskId,
   return immediate(db, () => {
     const current = row(db, issue);
     if (!current || !holds(current, owner, runId) || !leaseLive(current, now)) return { ok: false, code: "LEASE_LOST" };
+    // Two issues must never share a checkout: their workers would overwrite each other's edits.
+    const key = worktreeKey(worktree);
+    const shared = key && db.prepare("SELECT issue, native_worktree FROM runs WHERE issue != ? AND native_worktree IS NOT NULL").all(issue)
+      .find((other) => worktreeKey(other.native_worktree) === key);
+    if (shared) return { ok: false, code: "WORKTREE_IN_USE", issue: shared.issue, worktree: shared.native_worktree };
     if (current.native_dispatch_id && current.native_dispatch_id !== dispatchId) {
       const finalizingPending = current.native_dispatch_id.startsWith("pending:")
         && current.native_run_id === nativeRunId

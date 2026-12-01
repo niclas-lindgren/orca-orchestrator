@@ -1,14 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
-  ModelControlError, requireControl, parseModels, nativeReader, coordinatorTarget,
+  ModelControlError, requireControl, parseModels, modelKey, nativeReader, coordinatorTarget,
   endpointPath, serveControl, callControl, createReceiver,
 } from "../src/pi/model-control.mjs";
 
 const POLICY = "orca-model-policy";
 const Params = Type.Object({
-  action: Type.Union([Type.Literal("status"), Type.Literal("switch"), Type.Literal("result")]),
-  dispatch: Type.String({ description: "Exact native Pi dispatch ID in the coordinator's bound Run" }),
+  action: Type.Union([Type.Literal("available"), Type.Literal("status"), Type.Literal("switch"), Type.Literal("result")]),
+  dispatch: Type.Optional(Type.String({ description: "Exact native Pi dispatch ID in the coordinator's bound Run; required except for action=available" })),
+  provider: Type.Optional(Type.String({ description: "available only: limit the list to one provider, for example openai-codex" })),
   sessionId: Type.Optional(Type.String({ description: "Pi session ID returned by status; required for switch/result" })),
   requestId: Type.Optional(Type.String({ description: "Unique durable request ID, at least 8 characters; reuse only to query result" })),
   expectedModel: Type.Optional(Type.String({ description: "Exact provider/model returned by status" })),
@@ -29,10 +30,12 @@ export async function modelPolicy(pi: ExtensionAPI, ctx: ExtensionContext, ident
   );
   requireControl(input !== undefined, "POLICY_REQUIRED", "No model policy was approved.");
   const models = parseModels(input);
+  // A catalogue entry is not enough: the account must be able to use it. Models the provider rejects
+  // ("not supported when using Codex with a ChatGPT account") are absent from the available list.
+  const usable = new Set(ctx.modelRegistry.getAvailable().map(modelKey));
   for (const selector of models) {
-    const slash = selector.indexOf("/");
-    requireControl(ctx.modelRegistry.find(selector.slice(0, slash), selector.slice(slash + 1)),
-      "MODEL_NOT_FOUND", `Model not in this Pi catalogue: ${selector}`);
+    requireControl(usable.has(selector), "MODEL_NOT_FOUND",
+      `Not an available model in this Pi: ${selector}. List them with orca_worker_model action=available; never guess an ID.`);
   }
   requireControl(await ctx.ui.confirm("Approve this Run's model fallback order?",
     `${models.join(" → ")}\nOnly settled quota/rate-limit/provider-unavailable failures. No automatic request replay, harness changes or global-default changes.`),
@@ -92,6 +95,15 @@ export function registerModelControl(pi: ExtensionAPI) {
     async execute(_id, params, signal, _update, ctx) {
       try {
         requireControl(!signal?.aborted, "CONTROL_CANCELLED");
+        if (params.action === "available") {
+          // Read-only and local: exactly the models this Pi can authenticate to, nothing guessed.
+          const models = ctx.modelRegistry.getAvailable().map(modelKey)
+            .filter((key: string) => !params.provider || key.startsWith(`${params.provider}/`)).sort();
+          const result = { ok: true, provider: params.provider ?? null, count: models.length, models,
+            note: "Only these exact IDs may appear in a fallback order. A vendor name such as \"openai\" is not a model." };
+          return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result, isError: false };
+        }
+        requireControl(typeof params.dispatch === "string", "INVALID_DISPATCH", "dispatch is required for this action.");
         const identity = await coordinatorTarget(read, params.dispatch);
         const policy = params.action === "switch" ? await modelPolicy(pi, ctx, identity) : undefined;
         const request = { action: params.action, identity, sessionId: params.sessionId,

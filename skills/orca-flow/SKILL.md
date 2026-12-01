@@ -32,6 +32,16 @@ In this document, `GUARD auto claim --issue 42 ...` means call that tool with `g
 
 Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, or a repository-local `orca-orchestrator` dependency.
 
+**Hard rules for launching and recovering workers** (follow literally; full text in [hard-rules](references/hard-rules.md)):
+
+1. Run only commands written in this skill, the native guide or a receipt's `next`. Never use `orca agent launch`, `orca terminal create|send|write`, `--prompt`, `--from`, `--terminal` or a raw shell to start or steer an agent.
+2. Before **every** `worker-start`, run `GUARD orca launch-check --issue ISSUE`. `BLOCK` means stop and report. `ALLOW` means run only the command shape in its `next`.
+3. One issue is one worktree, one Task and one live worker. Never create a second Task for an issue. Never start a worker where an agent may be running. Two issues never share a worktree.
+4. A failed or timed-out start is **not** a dead agent: it can leave a healthy agent idle at its prompt. Run `worker-show`, `worker-read`, then `launch-check` before any new start.
+5. Never guess flags. After a usage error run `--help` once and correct once; a second failure means stop and report.
+6. Never invent a model. Omit `--model` unless the user gave an exact `provider/id`. A vendor name is not a model. Fallback models come only from the user-approved order, listed with `orca_worker_model({ action: "available" })`.
+7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
+
 ## Worker harness
 
 Every worker launch and retry uses the Pi harness: pass `--agent pi` explicitly, regardless of the coordinator's harness. The harness is separate from the model/provider: add `--model provider/id` only when the user has selected a model; otherwise use Pi's configured model. Quota or provider failures do not authorize a harness switch. If Pi is unavailable, stop and report the blocker rather than falling back to Claude Code, Codex, or another harness.

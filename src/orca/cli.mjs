@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca launch-check --issue <n> [--worktree <selector>]   read-only ALLOW/BLOCK verdict required before every worker-start
 //   npm run orca -- tick     one single-shot dispatcher wake (disabled until .local/auto/dispatcher.json enables it)
 //   npm run orca -- status   last dispatcher report, enabled and paused state
 import { spawnSync } from "node:child_process";
@@ -18,6 +19,7 @@ import { readStatus, tick } from "./dispatcher.mjs";
 import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
+import { launchCheck } from "./launch-check.mjs";
 import { reviewDelete, reviewOpen, reviewRead, reviewSend, reviewWait } from "./review-browser.mjs";
 
 export function parseArgs(argv) {
@@ -31,6 +33,11 @@ export function parseArgs(argv) {
       return { error: `expected --flag value pairs, got ${key ?? "nothing"}` };
     }
     flags[key.slice(2)] = value;
+  }
+  if (command === "launch-check") {
+    const n = Number(flags.issue);
+    if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
+    return { command, issue: n, ...(flags.worktree ? { worktree: flags.worktree } : {}) };
   }
   if (command === "cleanup" || command === "resume-report") {
     const n = Number(flags.issue);
@@ -75,6 +82,16 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     try {
       const report = resumeReport({ repoRoot, issue: parsed.issue, db, stateDir: defaultStateDir(repoRoot), exec, now: now() });
       return { code: 0, result: report };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "launch-check") {
+    // Read-only verdict the coordinator must obey before any worker-start.
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const verdict = launchCheck({ repoRoot, issue: parsed.issue, worktree: parsed.worktree, db, exec });
+      return { code: verdict.ok ? 0 : 1, result: verdict };
     } finally {
       db.close();
     }

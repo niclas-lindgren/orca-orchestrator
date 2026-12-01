@@ -23,6 +23,16 @@ Use direct native commands for lifecycle. Use the installed `orca_guard` adapter
 
 Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, repository-local wrapper scripts, raw background shells, ad-hoc PTYs, or detached agents.
 
+**Hard rules for launching and recovering workers** (follow literally; full text in [hard-rules](../orca-flow/references/hard-rules.md)):
+
+1. Run only commands written in this skill, the native guide or a receipt's `next`. Never use `orca agent launch`, `orca terminal create|send|write`, `--prompt`, `--from`, `--terminal` or a raw shell to start or steer an agent.
+2. Before **every** `worker-start`, run `GUARD orca launch-check --issue ISSUE`. `BLOCK` means stop and report. `ALLOW` means run only the command shape in its `next`.
+3. One issue is one worktree, one Task and one live worker. Never create a second Task for an issue. Never start a worker where an agent may be running. Two issues never share a worktree.
+4. A failed or timed-out start is **not** a dead agent: it can leave a healthy agent idle at its prompt. Run `worker-show`, `worker-read`, then `launch-check` before any new start.
+5. Never guess flags. After a usage error run `--help` once and correct once; a second failure means stop and report.
+6. Never invent a model. Omit `--model` unless the user gave an exact `provider/id`. A vendor name is not a model. Fallback models come only from the user-approved order, listed with `orca_worker_model({ action: "available" })`.
+7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
+
 ## Mandatory preflight
 
 Before selecting or claiming issues:
@@ -101,7 +111,7 @@ provisional durable binding **before** native Orca can start the worker:
    ```text
    GUARD auto bind-native --issue ISSUE --owner OWNER --run RUN_ID --native-run NATIVE_RUN --task TASK_ID --dispatch pending:START_REQUEST --worktree WORKTREE_SELECTOR
    ```
-3. Only after that receipt succeeds, start the worker on the explicit worktree:
+3. Run `GUARD orca launch-check --issue ISSUE --worktree WORKTREE_SELECTOR`. Each issue in the wave must have a **different** worktree; `bind-native` refuses `WORKTREE_IN_USE` if one is reused, and that issue leaves the wave. Only on `verdict: ALLOW`, and after the provisional binding succeeds, start the worker on the explicit worktree:
    ```bash
    "$ORCA" orchestration worker-start \
      --task "$TASK_ID" \

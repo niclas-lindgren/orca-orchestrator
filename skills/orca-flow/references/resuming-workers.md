@@ -11,6 +11,8 @@ Use this procedure for a lost coordinator, a dead worker, or an existing issue b
 
 ## Attach or launch in the exact worktree
 
+Follow the [hard rules](hard-rules.md). Run `GUARD orca launch-check --issue ISSUE` before **every** start or retry and obey its verdict; it already refuses a live or unverifiable agent, a second Task and a worktree shared with another issue.
+
 Inspect native `worker-list --run NATIVE_RUN --include-remote` (including later pages when present), `worker-show` and the owning Task. Confirm the worker belongs to the intended Task and worktree. If there was no native Run/Task, create them only once, as part of guarded launch, with a self-contained continuation spec carrying `specPreface`. Use the fleet skill's provisional/final binding sequence for every new dispatch.
 
 - **Live worker:** attach to its existing Run and brief the exact dispatch through `send`. Do not start another agent. For a harness change, use [harness migration](harness-migration.md), not an in-place switch.

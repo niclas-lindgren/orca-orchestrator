@@ -6,6 +6,16 @@ import { join } from "node:path";
 export const branchFor = (issue) => `agent/issue-${issue}`;
 export const worktreePathFor = (repoRoot, issue) => join(repoRoot, ".worktrees", `issue-${issue}`);
 
+// Orca names one worktree several ways: `id:<repo>::<path>`, `path:<path>`, `<repo>::<path>` or a bare
+// path. Comparing them needs one canonical key, or two issues can silently share a checkout.
+export function worktreeKey(selector) {
+  if (typeof selector !== "string") return null;
+  let value = selector.trim().replace(/^(?:id|path):/, "");
+  const split = value.lastIndexOf("::");
+  if (split >= 0) value = value.slice(split + 2);
+  return value.length > 1 ? value.replace(/\/+$/, "") : value || null;
+}
+
 // Native Orca may place an issue worktree anywhere. Discovery is fail-closed:
 // callers must distinguish an absent worktree from a failed Git query instead
 // of silently guessing the legacy `.worktrees` path.

@@ -10,7 +10,7 @@ The adapter is local Unix-only, for terminal coordinators and supervised termina
 
 ## Policy
 
-The coordinator owns selection. Model-order approval does not override repository privacy/provider agreements, protected-domain approval or delivery leases. The user approves an ordered list of **exact provider/model IDs**, including the worker's current model. There is no default provider order. On the first switch the tool prompts for the list and confirmation; absent UI, cancellation or refusal means stop and ask the user. Authentication/catalogue presence does not prove provider availability.
+The coordinator owns selection. Model-order approval does not override repository privacy/provider agreements, protected-domain approval or delivery leases. The user approves an ordered list of **exact provider/model IDs**, including the worker's current model. There is no default provider order. A vendor name ("openai") is **not** a model: never expand it into an ID from memory, because a remembered ID may not exist or may be rejected for this account (`model_not_in_accessible_catalog`). List the exact IDs this Pi can use with `orca_worker_model({ action: "available", provider: "PROVIDER" })` and ask the user to choose; the policy tool rejects any ID that is not in that list. A provider rejecting a model is not a rate limit and never triggers another guessed model. On the first switch the tool prompts for the list and confirmation; absent UI, cancellation or refusal means stop and ask the user. Authentication/catalogue presence does not prove provider availability.
 
 Approval is stored in Pi's existing session history for the native Run/coordinator generation, not in a new policy database or Pi global defaults. To change it, the user runs:
 

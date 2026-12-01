@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.4.6 - 2026-12-01
+
+- Harden launch and recovery for weaker coordinator models. A coordinator on a small model answered a failed `agent_readiness` start by creating five Tasks for one issue, guessing flags, bypassing orchestration with `orca agent launch` and inventing model IDs, which put several agents into one worktree. Both skills now open with seven short non-negotiable rules, with the full text in `skills/orca-flow/references/hard-rules.md`: run only written commands, ask the guard before every launch, one issue is one worktree/Task/live worker, a failed start is not a dead agent, never guess flags, never invent a model, and at most two attempts before reporting.
+- Add the read-only `orca launch-check --issue N [--worktree SELECTOR]` guard (Pi and Claude adapters). It reads every `worker-list` page and returns `ALLOW` or `BLOCK`: a live, ready or unverifiable agent (including a "failed" start that still owns a live agent), a second Task for the same worktree, an already-succeeded Task, a worktree bound to another issue, or an unreadable/endless list all block. The only permitted relaunch is a same-Task `--retry-of` of the newest dead dispatch.
+- `auto bind-native` now refuses `WORKTREE_IN_USE` when another issue is bound to the same worktree, matching `id:`, `path:`, `<repo>::<path>` and bare-path spellings, so two issues cannot share a checkout.
+- Model fallback: the policy now accepts only models that are *available* to this Pi's authenticated providers, not every catalogue entry, so a model the account cannot use (for example one rejected as `model_not_in_accessible_catalog`) can no longer enter an approved order. `orca_worker_model` gains a read-only `available` action (optionally per provider) to list exact IDs. A vendor name is never a model, and a provider rejecting a model is not a rate limit.
+
 ## 0.4.5 - 2026-12-01
 
 - Require flow/fleet coordinators to attempt the next already-approved fallback model on eligible settled provider failures when native or installed Pi control supports it, rather than repeatedly asking for the same valid Run-scoped approval or leaving known workers paused because the inbox is empty.

@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import { launchCheck } from "../src/orca/launch-check.mjs";
+import { bindNativeWorker, claimIssue, openState } from "../src/auto/state.mjs";
+
+const WT = "/home/u/orca/workspaces/proj/agent-issue-960";
+const T0 = 1_000_000;
+type Row = Record<string, unknown>;
+const row = (over: Row): Row => ({ dispatchId: "ctx_x", taskId: "task_1", state: "failed", liveness: "exited", workspace: `repo::${WT}`, ...over });
+
+// Scripted Orca: pages of worker rows, newest first, like the real worker-list.
+function world(pages: Row[][], { fail = false }: { fail?: boolean } = {}) {
+  const calls: string[][] = [];
+  const exec = ((command: string, args: string[]) => {
+    calls.push([command, ...args]);
+    if (command === "git") return { status: 0, stdout: `worktree ${WT}\nHEAD abc\nbranch refs/heads/agent/issue-960\n`, stderr: "" };
+    if (fail) return { status: 1, stdout: "", stderr: "orca down" };
+    const at = args.includes("--cursor") ? Number(args[args.indexOf("--cursor") + 1]) : 0;
+    const nextCursor = at + 1 < pages.length ? String(at + 1) : null;
+    return { status: 0, stdout: JSON.stringify({ ok: true, result: { workers: pages[at] ?? [], nextCursor } }), stderr: "" };
+  }) as never;
+  return { exec, calls };
+}
+const check = (w: ReturnType<typeof world>, db = openState(":memory:"), worktree?: string) => launchCheck({ repoRoot: "/repo", issue: 960, worktree, db, exec: w.exec });
+
+describe("launch-check: the verdict a coordinator must obey before every worker-start", () => {
+  it("allows the first worker only when nothing ever ran in the worktree", () => {
+    expect(check(world([[row({ workspace: "repo::/elsewhere" })]]))).toMatchObject({ ok: true, verdict: "ALLOW", code: "LAUNCH_FIRST_WORKER", worktree: WT });
+  });
+
+  it.each([
+    ["a live worker", { state: "ready", liveness: "live" }],
+    ["a failed start that still owns a live agent", { state: "failed", liveness: "live" }],
+    ["an unverifiable worker", { state: "failed", liveness: "unverifiable" }],
+  ])("blocks on %s: a failed start is not a dead agent", (_name, over) => {
+    const v = check(world([[row(over)]]));
+    expect(v).toMatchObject({ ok: false, verdict: "BLOCK", code: "EXISTING_WORKER" });
+    expect(v.next.join("\n")).toContain("worker-read");
+    expect(v.next.join("\n")).not.toContain("worker-start");
+  });
+
+  it("blocks a second Task for the same worktree (the duplicate-agent bug)", () => {
+    const v = check(world([[row({ dispatchId: "ctx_b", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1" })]]));
+    expect(v).toMatchObject({ ok: false, code: "DUPLICATE_TASKS", tasks: ["task_2", "task_1"] });
+  });
+
+  it("allows only a same-Task retry of the newest dead dispatch, never --spec", () => {
+    const v = check(world([[row({ dispatchId: "ctx_new" }), row({ dispatchId: "ctx_old" })]]));
+    expect(v).toMatchObject({ ok: true, verdict: "ALLOW", code: "RETRY_SAME_TASK", taskId: "task_1", retryOf: "ctx_new" });
+    expect(v.next[0]).toContain("--task task_1 --retry-of ctx_new");
+    expect(v.next[0]).not.toContain("--spec");
+    expect(v.rule).toMatch(/Do not use --spec.*agent launch/);
+  });
+
+  it("does not retry a Task that already succeeded", () => {
+    expect(check(world([[row({ state: "succeeded" })]]))).toMatchObject({ ok: false, code: "TASK_COMPLETED" });
+  });
+
+  it("reads every page: a live worker on page two still blocks", () => {
+    const w = world([[row({ workspace: "repo::/other" })], [row({ state: "ready", liveness: "live" })]]);
+    expect(check(w)).toMatchObject({ code: "EXISTING_WORKER" });
+    expect(w.calls.filter((c) => c.includes("worker-list"))).toHaveLength(2);
+  });
+
+  it("treats an unreadable or endless list as unproven, not as an empty worktree", () => {
+    expect(check(world([], { fail: true }))).toMatchObject({ ok: false, code: "UNRELIABLE" });
+    const endless = world(Array.from({ length: 30 }, () => [row({ workspace: "repo::/other" })]));
+    expect(check(endless)).toMatchObject({ ok: false, code: "UNRELIABLE" });
+  });
+
+  it("blocks a worktree already bound to another issue, in any selector spelling", () => {
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 961, owner: "a", runId: "r", now: T0 });
+    bindNativeWorker(db, { issue: 961, owner: "a", runId: "r", nativeRunId: "n", taskId: "t", dispatchId: "pending:1", worktree: `id:repo::${WT}`, now: T0 });
+    expect(check(world([[]]), db, `path:${WT}`)).toMatchObject({ ok: false, code: "WORKTREE_IN_USE", otherIssue: 961 });
+  });
+
+  it("is read-only: it only lists", () => {
+    const w = world([[row({})]]);
+    check(w);
+    expect(w.calls.filter((c) => c[0] === "orca").every((c) => c.includes("worker-list"))).toBe(true);
+  });
+});

@@ -177,6 +177,21 @@ describe("resume report", () => {
     rmSync(path, { recursive: true, force: true });
   });
 
+  it("refuses to bind one worktree to two issues, however Orca spells the selector", () => {
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 7, owner: "a", runId: "r1", now: T0 });
+    claimIssue(db, { issue: 8, owner: "a", runId: "r2", now: T0 });
+    const bind = (issue: number, runId: string, worktree: string, dispatchId: string) =>
+      bindNativeWorker(db, { issue, owner: "a", runId, nativeRunId: "n", taskId: `task_${issue}`, dispatchId, worktree, now: T0 });
+    expect(bind(7, "r1", "id:repo::/w/issue-7", "pending:A")).toMatchObject({ ok: true });
+    for (const alias of ["/w/issue-7", "path:/w/issue-7", "repo::/w/issue-7", "id:other-repo::/w/issue-7/"]) {
+      expect(bind(8, "r2", alias, "pending:B")).toMatchObject({ ok: false, code: "WORKTREE_IN_USE", issue: 7 });
+    }
+    expect(bind(8, "r2", "id:repo::/w/issue-8", "pending:B")).toMatchObject({ ok: true });
+    // The same issue may finalize its own provisional binding.
+    expect(bind(7, "r1", "id:repo::/w/issue-7", "ctx_real")).toMatchObject({ ok: true });
+  });
+
   it("recreates a worktree for an existing branch with --base-branch, keeping its commits", () => {
     // A branch with a commit but no registered worktree: exactly the state that
     // makes `--branch` alone silently start from the default base.
