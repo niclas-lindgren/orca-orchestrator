@@ -129,7 +129,7 @@ provisional durable binding **before** native Orca can start the worker:
 
 The worker prompt must require branch `agent/issue-ISSUE`, issue acceptance tests,
 the configured gate, commits and push, and a handoff containing head SHA and
-evidence. With delegated review it must also carry OWNER, the current guard RUN_ID and the fixed review request template, and forbid the worker from claiming, renewing, adopting, releasing or resuming a founder park. A provisional binding blocks takeover even if the coordinator crashes
+evidence. Include the [provider-blocker question protocol](../orca-flow/references/model-control.md#worker-questions-and-coordinator-notifications): when able to run tools, a worker uses native `ask` to notify the coordinator and ends its turn; it does not choose an unapproved model or forward the decision to the user itself. A worker unable to ask can still be recovered from a native escalation. After confirmed selection, the coordinator uses `reply` for the pending question or `send` for an escalation without a question, never both. With delegated review it must also carry OWNER, the current guard RUN_ID and the fixed review request template, and forbid the worker from claiming, renewing, adopting, releasing or resuming a founder park. A provisional binding blocks takeover even if the coordinator crashes
 or the lease expires during launch. On an ambiguous launch, keep the provisional
 binding and replay only with the same `--retry-request`. If launch is confirmed
 not to have started, unbind the exact `pending:START_REQUEST` before cleanup.
@@ -145,6 +145,7 @@ Use native Orca state only:
 
 Do not infer failure from silence. An unverifiable worker is still potentially active.
 
+- On quota/rate-limit/provider-unavailable escalation, follow [live model selection](../orca-flow/references/model-control.md) for each affected worker. Before saying a worker is awaiting a fallback choice, attempt the next already-approved model from the coordinator when supported; do not ask again for the same valid Run-scoped approval. Confirm selection before native continuation. Report missing/exhausted approval or a concrete control blocker separately per worker; an empty inbox does not erase known paused workers.
 - If running, wait or send a scoped message through native orchestration.
 - If a stop is required, use guarded `worker-stop` and retain its receipt.
 - If the attempt is terminal and replacement is justified, start a retry on the **same Task** with `--retry-of "$DISPATCH_ID"` and a durable `--retry-request` id.

@@ -20,6 +20,36 @@ Approval is stored in Pi's existing session history for the native Run/coordinat
 
 A switch advances exactly one position. It never skips, wraps or automatically replays a failed turn. A failed test, tool result, code defect, review rejection, authentication error or context overflow is not a fallback trigger. Exhausted order means ask the user; use native Orca messaging/escalation, not a new retry engine.
 
+## Worker questions and coordinator notifications
+
+Include this obligation in worker task specs: when able to execute tools, report a provider blocker to the coordinator, not directly to the user. Use native `ask` with optional choices; `--options` is a flag on `ask`, not a separate command:
+
+```bash
+"$ORCA" orchestration ask \
+  --question "Provider is rate-limited. Apply the approved fallback policy if eligible, or report the blocker." \
+  --options "apply-approved-fallback,report-blocker" \
+  --json
+```
+
+An active worker ends its turn after `ask`; Orca delivers the question and later wakes it with the answer. Do not use `--wait`, repeated questions or a polling loop for this workflow. The options are suggestions, not model approval or permission to override policy. The coordinator validates the actual provider failure and native assignment independently; a question alone does not authorize a switch.
+
+A fully rate-limited worker may be unable to execute `ask`. Handle native provider-failure escalations directly instead of requiring it to ask first. Do not add `gate-create`/`gate-resolve` for routine approved fallback: these block a Task and are not model-control operations. `ask`/`reply` communicates the decision; it does not itself select a model.
+
+## Coordinator response to a rate-limit escalation
+
+On a worker fallback question, native worker escalation or provider-failure notification, **attempt the already-approved fallback before asking the user to choose again**. An empty orchestration inbox is not a reason to leave known rate-limited workers paused. Do not poll: handle each known blocked dispatch as part of the current notification, then end the turn.
+
+1. Check native capability and assignment, the live delivery lease/authority, and the approved policy for this Run/coordinator generation. If the user approved an exact ordered list in advance, record it through `/orca-model-policy` while the worker is available, before a failure. The adapter reuses that saved approval; do not request confirmation for every switch. Approval from a different Run/coordinator generation is not inherited. General permission to use fallbacks without exact IDs is not a model order: ask for the missing order rather than inventing providers.
+2. For each affected worker independently, use native dispatch-addressed model control if supported, otherwise `orca_worker_model` below. Inspect status and wait for settled state; a worker's prose claim or a 429 in tool/test output does not establish an eligible assistant provider error. Native `liveness: live` and Pi `idle: true` can coexist after a finalized provider error; that is the intended live-switch case. A stopped/released or unverifiable assignment uses native recovery, not this seam.
+3. If status confirms an eligible finalized failure and a next approved model exists, switch exactly one position using the saved policy, without asking the user to approve that same choice again. Reconcile an ambiguous acknowledgment using `result` and status; do not send continuation or attempt another target while selection is unknown.
+4. After `receipt.outcome: "selected"`, revalidate lease, authority, native assignment and current model. Choose exactly one continuation route:
+   - **Pending `ask`:** `orchestration reply --id QUESTION_MESSAGE_ID --body "Selected NEXT_PROVIDER/MODEL under the approved policy. Continue the existing task from your current worktree/history; preserve existing work and report any remaining provider failure." --json`. Match the question to the exact worker, Run and dispatch before replying. Do not also send a continuation.
+   - **Escalation without a pending question:** `orchestration send --to dispatch:DISPATCH --subject "Continue after approved model fallback" --body "Selected NEXT_PROVIDER/MODEL under the approved policy. Continue the existing task from your current worktree/history; preserve existing work and report any remaining provider failure." --json`. Do not additionally reply to an unrelated or answered question.
+   These are explicit coordinator messages after acknowledged selection, not automatic request/tool replay by the adapter. Require an acknowledged reply/send before claiming continuation; on an ambiguous messaging result, reconcile with native message/request state rather than sending a duplicate through the other route. Preserve the same Pi session, Task, dispatch, branch and worktree. End the turn and await native notifications; a selected model is not proof that inference succeeded.
+5. Report the action for each worker (old model → selected model, dispatch and continuation sent), or its concrete blocker. Ask the user only for missing/revoked/out-of-scope approval, an exhausted order or a decision that cannot be safely made with existing authority. For unsupported/unavailable control, busy workers, failed authentication or unresolved receipts, report the specific capability/safety blocker; do not mislabel it as awaiting a model choice. Answer a pending question with that blocker and an instruction to remain paused, not a claim that selection or continuation succeeded. Never install an endpoint into a live worker, inject terminal slash commands, change harnesses, restart workers or bypass a native breaker to make fallback work.
+
+For example, with valid prior approval and working control, replace “Both workers remain paused on rate limits, awaiting your choice of fallback provider/model” with “Switched dispatch A from provider/model-1 to provider/model-2 and dispatch B from provider/model-1 to provider/model-2 using the approved order; continuation sent to both.” Say this only after both selections and sends are acknowledged. If only one succeeds, report the other worker's actual blocker separately.
+
 ## Inspect, select, reconcile
 
 1. Bind the intended Run through native `run-use` if necessary. The tool verifies the caller is its current coordinator; receiving Pi independently verifies native assignment and its own pane/worktree.
@@ -49,4 +79,4 @@ A switch advances exactly one position. It never skips, wraps or automatically r
 
 The model-only endpoint is a private owner-checked 0700 directory/0600 Unix socket; no TCP, generic commands or credential reads. Local OS-user custody is the same trust scope as access to the local Orca CLI: this does not sandbox mutually untrusted processes running as that user. Do not install the researched unrestricted RPC extension alongside it as a purported guarded control path.
 
-Pi's setter and Orca's assignment store are not one distributed transaction. Receiver checks bracket the setter; revocation/session replacement or setter errors after attempted mutation are reported as unknown, not safely retryable failure. This version provides neither remote control nor automatic continuation. See [research and validation](../../../docs/research/live-model-control.md) for source findings and test scope.
+Pi's setter and Orca's assignment store are not one distributed transaction. Receiver checks bracket the setter; revocation/session replacement or setter errors after attempted mutation are reported as unknown, not safely retryable failure. The adapter provides neither remote control nor automatic continuation. The coordinator performs the explicit post-selection native continuation described above. See [research and validation](../../../docs/research/live-model-control.md) for source findings and test scope.

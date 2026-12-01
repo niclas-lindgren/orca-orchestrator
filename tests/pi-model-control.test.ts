@@ -226,6 +226,22 @@ describe("explicit configurable policy; no fallback engine", () => {
     await modelPolicy(f.pi, f.ctx, { ...f.identity, generation: 2 });
     expect(f.ctx.ui.input).toHaveBeenCalledTimes(2);
   });
+  it("switches after a rate limit using prior approval without another UI prompt", async () => {
+    const f = await receiverFixture();
+    f.ctx.hasUI = true;
+    f.ctx.ui = { input: vi.fn(async () => "p/first,q/second"), confirm: vi.fn(async () => true) };
+    await modelPolicy(f.pi, f.ctx, f.identity);
+    // The coordinator may no longer have UI when the provider failure arrives.
+    f.ctx.hasUI = false;
+    const policy = await modelPolicy(f.pi, f.ctx, f.identity);
+    const result = await f.receiver.handle({ ...f.request, policy });
+    expect(result.receipt.outcome).toBe("selected");
+    expect(f.ctx.ui.input).toHaveBeenCalledTimes(1);
+    expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(1);
+    for (const changed of [{ runId: "run_other" }, { generation: 2 }, { coordinatorHandle: "term_other" }]) {
+      await expect(modelPolicy(f.pi, f.ctx, { ...f.identity, ...changed })).rejects.toMatchObject({ code: "POLICY_REQUIRED" });
+    }
+  });
   it("requires a human answer rather than inventing defaults in headless/cancelled mode", async () => {
     const f = await receiverFixture();
     f.ctx.hasUI = false;

@@ -50,7 +50,7 @@ Then use the variable in worker launches:
 
 Default remains `pi` for backward compatibility with this package's guard adapters. Confirm the dispatch receipt identifies the chosen agent before handing work to it. Before reopening a settled worker with `send`, check its harness too: a follow-up reuses that worker's harness. To switch an existing worker in flight or continue work left by a non-Pi worker, read [harness migration](references/harness-migration.md) before stopping, retrying, or reopening anything. It covers confirmed exit, inherited edits, guarded binding replacement, same-Task retry, and completed-task follow-ups.
 
-For provider quota/rate-limit/availability failures in an existing Pi session, read [live model selection](references/model-control.md). Check native Orca capability first; use only the missing Pi control seam, an explicit user-approved model order, and a settled worker. Lifecycle and recovery remain native.
+For provider quota/rate-limit/availability failures in an existing Pi session, read [live model selection](references/model-control.md). Before saying a worker is awaiting a fallback choice, attempt the next already-approved model from the coordinator when supported; do not ask again for the same valid Run-scoped approval. Check native Orca capability first; use only the missing Pi control seam, an explicit user-approved model order, and a settled worker. Confirm selection, then send a scoped native continuation; no blind request replay. If control is unavailable or ambiguous, report that concrete blocker. Lifecycle and recovery remain native.
 
 ## Preconditions
 

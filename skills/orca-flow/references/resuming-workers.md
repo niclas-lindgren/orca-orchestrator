@@ -27,6 +27,8 @@ Require a confirmed `ready` launch receipt, or reconcile an ambiguous receipt wi
 
 Require the worker to inspect `git log` and `git status`, preserve inherited work, and acknowledge the handoff before treating it as resumed work. If it completes before acknowledgment, reconcile its completion evidence instead of reopening it accidentally. End the coordinator turn and await native notifications rather than polling or running the implementation yourself.
 
+For an existing live Pi worker paused by a finalized quota/rate-limit/provider-unavailable failure, first follow [live model selection](model-control.md): attempt the next already-approved model when supported, confirm selection and send native continuation. Do not ask for the same valid approval again. This is not permission to treat a startup timeout as an eligible provider failure.
+
 On `agent_readiness`, setup failure, timeout or any ambiguous start, preserve the provisional binding and inspect `failedStage`, `worker-show` and `worker-read`. Follow native recovery; any permitted replay uses the same request id. Do not infer exit, blindly retry, switch harnesses or take over edits. Report the exact blocker and dispatch identity to the user.
 
 Coordinator responsibilities remain leases, authority, supervision, independent review decisions, CI acceptance, exact-head verification, merge and guarded cleanup. Implementation, merge-conflict resolution, code/test repairs, gates, commits and pushes belong to the worker in its worktree. A worker handoff is evidence, not approval.

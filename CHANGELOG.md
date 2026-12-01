@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.4.5 - 2026-12-01
+
+- Require flow/fleet coordinators to attempt the next already-approved fallback model on eligible settled provider failures when native or installed Pi control supports it, rather than repeatedly asking for the same valid Run-scoped approval or leaving known workers paused because the inbox is empty.
+- Use native worker `ask --options` for provider-blocker questions when tools are available; handle native escalations directly when a rate-limited worker cannot ask. After acknowledged selection, answer a pending question with `reply` or continue an escalation with `send`, never both; reconcile uncertain messaging before repeating. Routine approved fallback does not create a Task decision gate.
+- Require acknowledged selection and refreshed custody/lease/authority before explicit native continuation. Report missing/exhausted approval and unsupported, busy or ambiguous control separately per worker; preserve next-only exact-model policy, no blind replay, and native lifecycle safeguards.
+- Add regression coverage showing saved approval permits a rate-limit switch without another UI prompt, while a different Run, generation or coordinator still needs approval. The adapter remains model-only; no background fallback/retry engine or new provider defaults are added.
+
 ## 0.4.4 - 2026-11-30
 
 - Complete the old-branch/worktree resume procedure: restoration and dependency setup must lead to an attached or confirmed-ready worker, a finalized guard binding and a continuation handoff, or an explicit launch blocker. Coordinators no longer implement, resolve merge conflicts or commit worker repairs themselves.

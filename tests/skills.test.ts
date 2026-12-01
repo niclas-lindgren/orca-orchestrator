@@ -122,6 +122,54 @@ describe("worker-only resumption", () => {
   });
 });
 
+describe("approved model fallback before escalation", () => {
+  const control = readFileSync(join(root, "skills", "orca-flow", "references", "model-control.md"), "utf8");
+
+  it("requires both coordinators to try existing approval before asking again", () => {
+    for (const text of [flow, fleet]) {
+      expect(text).toContain("Before saying a worker is awaiting a fallback choice, attempt the next already-approved model from the coordinator when supported");
+      expect(text).toContain("do not ask again for the same valid Run-scoped approval");
+    }
+    expect(control).toContain("attempt the already-approved fallback before asking the user to choose again");
+    expect(control).toContain("An empty orchestration inbox is not a reason");
+    expect(control).toContain("For each affected worker independently");
+  });
+
+  it("uses native ask/options for worker questions without requiring a rate-limited worker to act", () => {
+    expect(fleet).toContain("provider-blocker question protocol");
+    expect(control).toContain('"$ORCA" orchestration ask');
+    expect(control).toContain('--options "apply-approved-fallback,report-blocker"');
+    expect(control).toContain("An active worker ends its turn after `ask`");
+    expect(control).toContain("a question alone does not authorize a switch");
+    expect(control).toContain("Handle native provider-failure escalations directly instead of requiring it to ask first");
+    expect(control).toContain("Do not add `gate-create`/`gate-resolve` for routine approved fallback");
+  });
+
+  it("chooses one acknowledged reply or send after selection, never duplicate continuation", () => {
+    const selected = control.indexOf('After `receipt.outcome: "selected"`');
+    const reply = control.indexOf("orchestration reply --id QUESTION_MESSAGE_ID");
+    const send = control.indexOf("orchestration send --to dispatch:DISPATCH");
+    expect(selected).toBeGreaterThan(-1);
+    expect(reply).toBeGreaterThan(selected);
+    expect(send).toBeGreaterThan(selected);
+    expect(control).toContain("Match the question to the exact worker, Run and dispatch");
+    expect(control).toContain("Do not also send a continuation");
+    expect(control).toContain("Require an acknowledged reply/send before claiming continuation");
+    expect(control).toContain("reconcile with native message/request state rather than sending a duplicate");
+  });
+
+  it("requires acknowledged selection before native continuation and preserves safety blockers", () => {
+    expect(control).toContain('After `receipt.outcome: "selected"`');
+    expect(control).toContain("orchestration send --to dispatch:DISPATCH");
+    expect(control).toContain("revalidate lease, authority, native assignment and current model");
+    expect(control).toContain("not automatic request/tool replay by the adapter");
+    expect(control).toContain("Approval from a different Run/coordinator generation is not inherited");
+    expect(control).toContain("do not mislabel it as awaiting a model choice");
+    expect(control).toContain("Never install an endpoint into a live worker");
+    expect(control).toContain("a worker's prose claim or a 429 in tool/test output does not establish an eligible assistant provider error");
+  });
+});
+
 describe("orca-fleet delegated review", () => {
   const delegated = () => readFileSync(join(root, "skills", "orca-fleet", "references", "delegated-review.md"), "utf8");
 
