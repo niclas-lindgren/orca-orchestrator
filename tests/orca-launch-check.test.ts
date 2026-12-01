@@ -8,7 +8,7 @@ type Row = Record<string, unknown>;
 const row = (over: Row): Row => ({ dispatchId: "ctx_x", taskId: "task_1", state: "failed", liveness: "exited", workspace: `repo::${WT}`, ...over });
 
 // Scripted Orca: pages of worker rows, newest first, like the real worker-list.
-function world(pages: Row[][], { fail = false }: { fail?: boolean } = {}) {
+function world(pages: Row[][], { fail = false, scope = "all" }: { fail?: boolean; scope?: string } = {}) {
   const calls: string[][] = [];
   const exec = ((command: string, args: string[]) => {
     calls.push([command, ...args]);
@@ -16,7 +16,7 @@ function world(pages: Row[][], { fail = false }: { fail?: boolean } = {}) {
     if (fail) return { status: 1, stdout: "", stderr: "orca down" };
     const at = args.includes("--cursor") ? Number(args[args.indexOf("--cursor") + 1]) : 0;
     const nextCursor = at + 1 < pages.length ? String(at + 1) : null;
-    return { status: 0, stdout: JSON.stringify({ ok: true, result: { workers: pages[at] ?? [], nextCursor } }), stderr: "" };
+    return { status: 0, stdout: JSON.stringify({ ok: true, result: { workers: pages[at] ?? [], nextCursor, scope: { source: scope } } }), stderr: "" };
   }) as never;
   return { exec, calls };
 }
@@ -77,6 +77,52 @@ describe("launch-check: the verdict a coordinator must obey before every worker-
   it("is read-only: it only lists", () => {
     const w = world([[row({})]]);
     check(w);
-    expect(w.calls.filter((c) => c[0] === "orca").every((c) => c.includes("worker-list"))).toBe(true);
+    const orca = w.calls.filter((c) => c[0] === "env");
+    expect(orca.length).toBeGreaterThan(0);
+    expect(orca.every((c) => c.includes("worker-list"))).toBe(true);
+  });
+
+  // Reviewer P1: worker-list is scoped to the caller's bound Run unless the binding is dropped.
+  it("reads every Run, and refuses to rely on a Run-scoped list that could hide a predecessor", () => {
+    const w = world([[]]);
+    check(w);
+    const call = w.calls.find((c) => c[0] === "env")!;
+    for (const name of ["ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY"]) expect(call.slice(0, call.indexOf(call.find((a) => a.endsWith("orca") || a === "orca")!))).toContain(name);
+    expect(check(world([[]], { scope: "bound" }))).toMatchObject({ ok: false, code: "UNRELIABLE" });
+    expect(check(world([[]], { scope: "flag" }))).toMatchObject({ ok: false, code: "UNRELIABLE" });
+  });
+
+  // Reviewer P1: only an explicit `liveness: exited` proves exit.
+  it.each([[undefined], ["unknown"], [null], [""]])("never reads liveness %s as exited", (liveness) => {
+    const v = check(world([[row({ liveness })]]));
+    expect(v).toMatchObject({ ok: false, code: "EXISTING_WORKER" });
+  });
+
+  // Reviewer P2: dot segments, trailing slashes and alias spellings are one checkout.
+  it.each([`path:/home/u/orca/workspaces/./proj/agent-issue-960`, `id:r::/home/u/orca/workspaces/proj/x/../agent-issue-960/`, `/home/u/orca/workspaces/proj//agent-issue-960`])("finds a live worker through the alias %s", (alias) => {
+    expect(check(world([[row({ state: "ready", liveness: "live" })]]), openState(":memory:"), alias)).toMatchObject({ ok: false, code: "EXISTING_WORKER" });
+  });
+
+  it("catches an aliased worktree already bound to another issue", () => {
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 961, owner: "a", runId: "r", now: T0 });
+    bindNativeWorker(db, { issue: 961, owner: "a", runId: "r", nativeRunId: "n", taskId: "t", dispatchId: "pending:1", worktree: `id:repo::${WT}`, now: T0 });
+    expect(check(world([[]]), db, `path:/home/u/orca/workspaces/./proj/agent-issue-960/`)).toMatchObject({ ok: false, code: "WORKTREE_IN_USE" });
+  });
+
+  // Reviewer P2: a native follow-up after a succeeded Task is legitimate, not a duplicate.
+  it("allows a same-Task retry of a failed follow-up that came after a succeeded Task", () => {
+    const v = check(world([[row({ dispatchId: "ctx_f", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1", state: "succeeded" })]]));
+    expect(v).toMatchObject({ ok: true, code: "RETRY_SAME_TASK", taskId: "task_2", retryOf: "ctx_f" });
+  });
+
+  it("still blocks several UNFINISHED Tasks, even beside a succeeded one", () => {
+    const v = check(world([[row({ dispatchId: "c", taskId: "task_3" }), row({ dispatchId: "b", taskId: "task_2" }), row({ dispatchId: "a", taskId: "task_1", state: "succeeded" })]]));
+    expect(v).toMatchObject({ ok: false, code: "DUPLICATE_TASKS", tasks: ["task_3", "task_2"] });
+  });
+
+  it("treats a Task whose retry succeeded as finished, not as a failed predecessor", () => {
+    const v = check(world([[row({ dispatchId: "ctx_2", state: "succeeded" }), row({ dispatchId: "ctx_1", state: "failed" })]]));
+    expect(v).toMatchObject({ ok: false, code: "TASK_COMPLETED" });
   });
 });

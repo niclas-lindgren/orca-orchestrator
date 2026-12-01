@@ -6,7 +6,7 @@
 // raw `agent launch`) piles several agents into one worktree where they overwrite each other.
 import { spawnSync } from "node:child_process";
 import { resolveIssueWorktree, worktreeKey } from "../auto/worktrees.mjs";
-import { classifyWorker, nativeNext, workerIsIn } from "./workers.mjs";
+import { nativeNext, workspaceOf } from "./workers.mjs";
 
 /** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
 const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
@@ -14,12 +14,18 @@ const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, enco
 const MAX_PAGES = 10;
 const NATIVE = "ORCA orchestration";
 
+// worker-list scopes itself to the Run bound to the calling terminal, so a predecessor in another Run
+// would be invisible. Dropping the terminal binding makes Orca report every Run; the receipt says which
+// scope it used, and anything but "all" is treated as unproven.
+const UNBIND = ["ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_WORKSPACE_ID", "ORCA_AGENT_PANE", "ORCA_AGENT_LAUNCH", "ORCA_AGENT_LAUNCH_TOKEN"];
+const orcaBin = () => process.env.ORCA_CLI_COMMAND || "orca";
+
 function listAllWorkers(exec, repoRoot) {
   const workers = [];
   let cursor = null;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const args = ["orchestration", "worker-list", "--include-remote", "--limit", "100", ...(cursor ? ["--cursor", cursor] : []), "--json"];
-    const r = exec("orca", args, repoRoot);
+    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args], repoRoot);
     let parsed;
     try {
       parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
@@ -27,6 +33,7 @@ function listAllWorkers(exec, repoRoot) {
       parsed = null;
     }
     if (!parsed?.ok) return { ok: false, error: (r.stderr || r.stdout || "worker-list failed").trim().slice(0, 300) };
+    if (parsed.result?.scope?.source !== "all") return { ok: false, error: `worker-list reported scope "${parsed.result?.scope?.source ?? "unknown"}", not every Run; a worker in another Run could be hidden` };
     workers.push(...(parsed.result?.workers ?? []));
     cursor = parsed.result?.nextCursor ?? null;
     if (!cursor) return { ok: true, workers };
@@ -56,9 +63,12 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
   // 2. Read every worker in this checkout. Unreadable evidence blocks: absence is never assumed.
   const listed = listAllWorkers(exec, repoRoot);
   if (!listed.ok) return block("UNRELIABLE", `Orca worker list could not be read completely: ${listed.error}`, { worktree: path });
-  const here = listed.workers.filter((worker) => workerIsIn(worker, path)).map((worker) => ({
+  // Only an explicit `liveness: exited` proves exit. A missing or unknown value is never read as dead,
+  // so a "failed" row without liveness cannot unlock a relaunch.
+  const here = listed.workers.filter((worker) => worktreeKey(workspaceOf(worker)) === path).map((worker) => ({
     dispatchId: worker.dispatchId, taskId: worker.taskId ?? null, state: worker.state ?? null,
-    liveness: worker.liveness ?? null, class: classifyWorker(worker), terminalState: worker.terminalState ?? null, next: nativeNext(worker),
+    liveness: worker.liveness ?? null, class: String(worker.liveness ?? "").toLowerCase() === "exited" ? "dead" : "possibly-running",
+    terminalState: worker.terminalState ?? null, next: nativeNext(worker),
   }));
 
   // 3. Anything possibly running here owns the worktree, including a "failed" start.
@@ -76,22 +86,24 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
     });
   }
 
-  // 4. One issue is one Task. A second Task for the same worktree is the duplicate-agent bug.
-  const tasks = [...new Set(here.map((worker) => worker.taskId).filter(Boolean))];
-  if (tasks.length > 1) {
-    return block("DUPLICATE_TASKS", `this worktree already has ${tasks.length} Tasks (${tasks.join(", ")}); an issue has exactly one Task. Never create another.`, { worktree: path, tasks, workers: here });
+  // 4. One issue has one OPEN Task. A Task that has succeeded is finished history (a native `send` to a
+  // finished worker legitimately opens a follow-up Task after it), so only unfinished Tasks count.
+  const taskIds = [...new Set(here.map((worker) => worker.taskId).filter(Boolean))];
+  const open = taskIds.filter((id) => !here.some((worker) => worker.taskId === id && worker.state === "succeeded"));
+  if (open.length > 1) {
+    return block("DUPLICATE_TASKS", `this worktree has ${open.length} unfinished Tasks (${open.join(", ")}); an issue has exactly one open Task. Never create another.`, { worktree: path, tasks: open, workers: here });
   }
-  if (here.some((worker) => worker.state === "succeeded")) {
-    return block("TASK_COMPLETED", "the Task already succeeded; do not retry it as a failed start. Review its handoff, or use a native follow-up for justified repairs.", { worktree: path, tasks, workers: here });
+  if (taskIds.length > 0 && open.length === 0) {
+    return block("TASK_COMPLETED", "every Task here already succeeded; do not retry one as a failed start. Review its handoff, or use a native follow-up (`send`) for justified repairs.", { worktree: path, tasks: taskIds, workers: here });
   }
 
   // 5. Proven-dead predecessor: the only permitted launch is a retry of the same Task.
-  if (tasks.length === 1) {
-    const last = here[0];
+  if (open.length === 1) {
+    const last = here.find((worker) => worker.taskId === open[0]);
     return {
-      ok: true, verdict: "ALLOW", code: "RETRY_SAME_TASK", issue, worktree: path, taskId: tasks[0], retryOf: last.dispatchId,
+      ok: true, verdict: "ALLOW", code: "RETRY_SAME_TASK", issue, worktree: path, taskId: open[0], retryOf: last.dispatchId,
       rule: "Use exactly this command shape. Do not use --spec, --prompt, --from, --terminal, --model or `orca agent launch`.",
-      next: [`${NATIVE} worker-start --task ${tasks[0]} --retry-of ${last.dispatchId} --worktree id:<WORKTREE_ID> --agent pi --retry-request <NEW_UNIQUE_ID> --json`],
+      next: [`${NATIVE} worker-start --task ${open[0]} --retry-of ${last.dispatchId} --worktree id:<WORKTREE_ID> --agent pi --retry-request <NEW_UNIQUE_ID> --json`],
       workers: here,
     };
   }

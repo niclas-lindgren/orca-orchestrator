@@ -1,7 +1,8 @@
 // Issue branch naming and fail-closed discovery of the native Orca worktree.
 // Creation is native Orca's job (`orca worktree create`); nothing here shells out to `git worktree add`.
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { join, posix } from "node:path";
 
 export const branchFor = (issue) => `agent/issue-${issue}`;
 export const worktreePathFor = (repoRoot, issue) => join(repoRoot, ".worktrees", `issue-${issue}`);
@@ -13,7 +14,16 @@ export function worktreeKey(selector) {
   let value = selector.trim().replace(/^(?:id|path):/, "");
   const split = value.lastIndexOf("::");
   if (split >= 0) value = value.slice(split + 2);
-  return value.length > 1 ? value.replace(/\/+$/, "") : value || null;
+  if (!value.startsWith("/")) return value || null;
+  // Dot segments and trailing slashes name the same checkout; so do symlinks where the path exists here.
+  let key = posix.normalize(value);
+  if (key.length > 1) key = key.replace(/\/+$/, "");
+  try {
+    key = realpathSync(key);
+  } catch {
+    // Not on this host, or not created yet: the normalized path is the best stable identity.
+  }
+  return key;
 }
 
 // Native Orca may place an issue worktree anywhere. Discovery is fail-closed:
