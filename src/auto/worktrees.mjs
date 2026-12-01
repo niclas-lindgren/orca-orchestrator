@@ -15,15 +15,15 @@ export function worktreeKey(selector) {
   const split = value.lastIndexOf("::");
   if (split >= 0) value = value.slice(split + 2);
   if (!value.startsWith("/")) return value || null;
-  // Dot segments and trailing slashes name the same checkout; so do symlinks where the path exists here.
-  let key = posix.normalize(value);
-  if (key.length > 1) key = key.replace(/\/+$/, "");
+  // Resolve the ORIGINAL pathname with the OS's own rules first. Collapsing `..` textually before
+  // resolving symlinks is wrong: `/link/../x` means the parent of the link's TARGET, not of the link.
   try {
-    key = realpathSync(key);
+    return realpathSync.native(value);
   } catch {
-    // Not on this host, or not created yet: the normalized path is the best stable identity.
+    // Not on this host, or not created yet: fall back to the normalized spelling.
   }
-  return key;
+  const key = posix.normalize(value);
+  return key.length > 1 ? key.replace(/\/+$/, "") : key;
 }
 
 // Native Orca may place an issue worktree anywhere. Discovery is fail-closed:

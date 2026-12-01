@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { worktreeKey } from "../src/auto/worktrees.mjs";
 import { launchCheck } from "../src/orca/launch-check.mjs";
 import { bindNativeWorker, claimIssue, openState } from "../src/auto/state.mjs";
 
@@ -124,5 +128,55 @@ describe("launch-check: the verdict a coordinator must obey before every worker-
   it("treats a Task whose retry succeeded as finished, not as a failed predecessor", () => {
     const v = check(world([[row({ dispatchId: "ctx_2", state: "succeeded" }), row({ dispatchId: "ctx_1", state: "failed" })]]));
     expect(v).toMatchObject({ ok: false, code: "TASK_COMPLETED" });
+  });
+});
+
+describe("worktreeKey follows the OS, not text", () => {
+  it("resolves a symlink before `..`, distinguishing two real directories", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "wk-")));
+    try {
+      // base/a/real/deep, base/a/real/sibling, and base/link -> base/a/real/deep
+      mkdirSync(join(base, "a", "real", "deep"), { recursive: true });
+      mkdirSync(join(base, "a", "real", "sibling"));
+      mkdirSync(join(base, "sibling"));
+      symlinkSync(join(base, "a", "real", "deep"), join(base, "link"));
+      // OS semantics: link/../sibling is the parent of the link's TARGET, i.e. a/real/sibling,
+      // while textual collapsing would wrongly give base/sibling (a different checkout).
+      const viaLink = worktreeKey(`${base}/link/../sibling`);
+      expect(viaLink).toBe(join(base, "a", "real", "sibling"));
+      expect(viaLink).not.toBe(worktreeKey(join(base, "sibling")));
+      expect(worktreeKey(`path:${base}/link/`)).toBe(join(base, "a", "real", "deep"));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("still normalizes a path that does not exist on this host", () => {
+    expect(worktreeKey("id:r::/no/such/./host//dir/")).toBe("/no/such/host/dir");
+    expect(worktreeKey("path:/no/such/x/../dir")).toBe("/no/such/dir");
+  });
+
+  it("makes launch-check see a live worker through a symlink-plus-parent selector", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "wk-")));
+    try {
+      mkdirSync(join(base, "a", "real", "deep"), { recursive: true });
+      mkdirSync(join(base, "a", "real", "wt"));
+      mkdirSync(join(base, "wt"));
+      symlinkSync(join(base, "a", "real", "deep"), join(base, "link"));
+      const real = join(base, "a", "real", "wt");
+      const rows = [{ dispatchId: "ctx_live", taskId: "task_1", state: "ready", liveness: "live", workspace: `r::${real}` }];
+      const w = {
+        calls: [] as string[][],
+        exec: ((command: string, args: string[]) => command === "git"
+          ? { status: 0, stdout: "", stderr: "" }
+          : { status: 0, stdout: JSON.stringify({ ok: true, result: { workers: rows, nextCursor: null, scope: { source: "all" } } }), stderr: "" }) as never,
+      };
+      const db = openState(":memory:");
+      expect(launchCheck({ repoRoot: "/repo", issue: 960, worktree: `path:${base}/link/../wt`, db, exec: w.exec })).toMatchObject({ ok: false, code: "EXISTING_WORKER" });
+      // The textually-collapsed sibling is a different checkout with no worker.
+      expect(launchCheck({ repoRoot: "/repo", issue: 960, worktree: `path:${base}/wt`, db, exec: w.exec })).toMatchObject({ ok: true, code: "LAUNCH_FIRST_WORKER" });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

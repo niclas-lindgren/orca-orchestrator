@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.7 - 2026-12-01
+
+- Fix `worktreeKey` (used by `launch-check` and `WORKTREE_IN_USE`): resolve the original pathname with the OS's symlink semantics (`realpath.native`) before falling back to textual normalization. Collapsing `..` first treated `/link/../x` as the parent of the link instead of the parent of its target, so one live worker could be missed and two different checkouts could compare equal. Added a real-symlink regression.
+
 ## 0.4.6 - 2026-12-01
 
 - Harden launch and recovery for weaker coordinator models. A coordinator on a small model answered a failed `agent_readiness` start by creating five Tasks for one issue, guessing flags, bypassing orchestration with `orca agent launch` and inventing model IDs, which put several agents into one worktree. Both skills now open with seven short non-negotiable rules, with the full text in `skills/orca-flow/references/hard-rules.md`: run only written commands, ask the guard before every launch, one issue is one worktree/Task/live worker, a failed start is not a dead agent, never guess flags, never invent a model, and at most two attempts before reporting.
