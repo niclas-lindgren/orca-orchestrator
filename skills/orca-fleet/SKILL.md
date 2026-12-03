@@ -41,7 +41,7 @@ Before selecting or claiming issues:
 2. Confirm `gh auth status`.
 3. Confirm native Orca is reachable with `"$ORCA" status --json` and read the full orchestration skill.
 4. Call `GUARD auto status` to prove the installed adapter can load repository config/state.
-5. Confirm native Orca browser automation and fresh ChatGPT review are available.
+5. Prove browser review is ready with `GUARD orca review-check` (read-only: it opens the configured ChatGPT project page, checks the login and composer, closes its probe tab and creates no chat). Ready means `ok: true`. Treat only its refusal (`BROWSER_UNAVAILABLE`, `NOT_LOGGED_IN`, `COMPOSER_MISSING`, `WRONG_PROJECT`, ...) as a browser blocker. Do **not** infer browser health from `orca status` (`desktopWindowStatus`), `orca browser identity get`, `orca tab profile list` (not available from an SSH/headless host) or a tab showing `loaded: false`; none of these means review is unavailable. If `review-check` is unavailable in an older installed adapter, `GUARD orca review-open` is the same proof: record the page id and close the tab.
 6. Run `GUARD auto recover`.
 
 Missing config, unavailable Orca, missing adapter, browser degradation, GitHub failure, or dirty coordinator state means claim nothing.
@@ -103,9 +103,8 @@ provisional durable binding **before** native Orca can start the worker:
 
 1. Create the exact native issue worktree and retain its explicit selector:
    ```bash
-   "$ORCA" worktree create --branch "agent/issue-$ISSUE" --issue "$ISSUE" \
-     --parent-worktree current --base-branch "$DEFAULT_BRANCH" \
-     --retry-launch "$WORKTREE_REQUEST" --json
+   "$ORCA" worktree create --name "agent-issue-$ISSUE" --branch "agent/issue-$ISSUE" \
+     --issue "$ISSUE" --parent-worktree current --base-branch "$DEFAULT_BRANCH" --json
    ```
 2. Generate a durable `START_REQUEST`, then bind `pending:START_REQUEST`:
    ```text

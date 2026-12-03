@@ -75,7 +75,7 @@ Fail closed before claiming anything.
 3. Confirm GitHub auth: `gh auth status`.
 4. Confirm native Orca is reachable: `"$ORCA" status --json` (`runtime status` is not a command).
 5. Confirm the adapter is installed by calling `GUARD auto status`.
-6. Confirm browser review is available. Browser degradation, missing adapter, unavailable Orca, missing config, or failed GitHub auth means stop before claim.
+6. Prove browser review is ready with `GUARD orca review-check` (read-only; opens and closes the ChatGPT project page and creates no chat). `ok: true` is ready; only its refusal codes are browser blockers. Do not infer browser health from `orca status` (`desktopWindowStatus`), `orca browser identity get`, `orca tab profile list` (unavailable from an SSH/headless host) or a tab with `loaded: false`. Missing adapter, unavailable Orca, missing config, or failed GitHub auth means stop before claim.
 
 Do not clean unrelated changes, reuse another session's worktree, or bypass a failed precondition.
 
@@ -111,6 +111,7 @@ Native Orca, not the guard adapter, creates the worktree:
 
 ```bash
 "$ORCA" worktree create \
+  --name "agent-issue-$ISSUE" \
   --branch "agent/issue-$ISSUE" \
   --issue "$ISSUE" \
   --parent-worktree current \
@@ -118,7 +119,7 @@ Native Orca, not the guard adapter, creates the worktree:
   --json
 ```
 
-Record the returned worktree selector and absolute path. If launch receipt is ambiguous, replay only with the same `--retry-launch` operation id. Refuse a dirty reused worktree or unexpected branch; preserve it for recovery.
+Record the returned worktree selector and absolute path. `worktree create` requires `--name`. Do not add `--retry-launch`: it only works together with `--agent`, which would launch an agent outside `worker-start`. If creation is ambiguous, inspect with `"$ORCA" worktree list` and reuse the exact worktree; never create a second one for the issue. Refuse a dirty reused worktree or unexpected branch; preserve it for recovery.
 
 Launch a supervised worker in the returned worktree using the fleet skill's [guarded launch sequence](../orca-fleet/SKILL.md#start-one-worker-per-issue): create the native Run/Task, bind provisionally before launch, confirm the worker is ready and finalize its binding. Worktree creation and dependency installation alone do not launch an agent. All implementation, commits, pushes, and PR commands belong to that worker, not the coordinator.
 

@@ -20,11 +20,11 @@ import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { launchCheck } from "./launch-check.mjs";
-import { reviewDelete, reviewOpen, reviewRead, reviewSend, reviewWait } from "./review-browser.mjs";
+import { reviewCheck, reviewDelete, reviewOpen, reviewRead, reviewSend, reviewWait } from "./review-browser.mjs";
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (["tick", "status", "review-open"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
+  if (["tick", "status", "review-open", "review-check"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) {
     const key = rest[i];
@@ -112,6 +112,7 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
       }
     }
     const receipt = command === "review-open" ? reviewOpen(base)
+      : command === "review-check" ? reviewCheck(base)
       : command === "review-send" ? reviewSend({ ...base, pageId: parsed.pageId, message: messageText.trim() })
       : command === "review-delete" ? reviewDelete({ ...base, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
       : command === "review-read" ? reviewRead({ ...base, pageId: parsed.pageId })

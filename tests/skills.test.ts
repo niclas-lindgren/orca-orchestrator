@@ -339,6 +339,21 @@ describe("orca-flow safety", () => {
     expect(flow).toMatch(/Missing adapter, unavailable Orca, missing config, or failed GitHub auth means stop before claim/i);
   });
 
+  it("proves browser review with review-check and does not infer it from Orca status flags", () => {
+    for (const text of [flow, fleet]) {
+      expect(text).toContain("GUARD orca review-check");
+      expect(text).toMatch(/desktopWindowStatus/);
+      expect(text).toMatch(/not available from an SSH|unavailable from an SSH/i);
+    }
+  });
+
+  it("creates worktrees with --name and never with --retry-launch", () => {
+    for (const text of [flow, fleet]) {
+      expect(text).toMatch(/worktree create[\s\S]{0,120}--name "agent-issue-\$ISSUE"/);
+      expect(text).not.toMatch(/--retry-launch "\$WORKTREE_REQUEST"/);
+    }
+  });
+
   it("keeps leases alive and stops mutation on lease loss", () => {
     expect(flow).toContain("GUARD auto claim");
     expect(flow).toContain("GUARD auto renew");

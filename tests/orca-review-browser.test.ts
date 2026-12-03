@@ -5,6 +5,7 @@ import {
   reviewProjectUrl,
   isReviewProjectUrl,
   reviewDelete,
+  reviewCheck,
   reviewOpen,
   reviewRead,
   reviewSend,
@@ -53,6 +54,7 @@ function fakeOrca(over: Partial<State> = {}) {
     const [cmd, sub] = a;
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
+    if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
     if (cmd === "tab" && sub === "list")
       return ok({
         tabs: [{ browserPageId: PAGE, url: state.url, active: state.active }],
@@ -124,6 +126,22 @@ describe("orca review browser", () => {
         sleep: () => {},
         attempts: 2,
       }),
+    ).toMatchObject({ ok: false, code });
+  });
+
+  it("review-check proves readiness read-only: opens the project page, closes its probe tab, creates no chat", () => {
+    const f = fakeOrca();
+    expect(reviewCheck({ repoRoot: ".", exec: f.exec })).toMatchObject({ ok: true, ready: true, probeTabClosed: true });
+    expect(f.calls.some((c) => c.startsWith("tab close --page"))).toBe(true);
+    expect(f.calls.some((c) => c.startsWith("fill") || c.startsWith("click"))).toBe(false);
+  });
+
+  it.each([
+    ["wrong project", { url: "https://chatgpt.com/c/abc" }, "WRONG_PROJECT"],
+    ["missing composer", { composer: "Something else" }, "COMPOSER_MISSING"],
+  ])("review-check fails closed with the refusal code: %s", (_n, over, code) => {
+    expect(
+      reviewCheck({ repoRoot: ".", exec: fakeOrca(over).exec, sleep: () => {}, attempts: 2 }),
     ).toMatchObject({ ok: false, code });
   });
 
@@ -330,6 +348,8 @@ describe("orca review browser", () => {
 
   it("parses and routes the CLI commands", () => {
     expect(parseArgs(["review-open"])).toEqual({ command: "review-open" });
+    expect(parseArgs(["review-check"])).toEqual({ command: "review-check" });
+    expect(parseArgs(["review-check", "--x", "y"])).toMatchObject({ error: expect.stringContaining("no flags") });
     expect(parseArgs(["review-send", "--page", "p"])).toMatchObject({
       error: expect.stringContaining("--message-file"),
     });

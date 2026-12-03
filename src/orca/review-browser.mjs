@@ -162,6 +162,20 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
   return refuse("COMPOSER_MISSING", snap?.origin);
 }
 
+/**
+ * Read-only readiness proof for preflight: the same checks as review-open (right project, logged in,
+ * composer present), then the probe tab is closed. It never creates a chat. Only this receipt decides
+ * whether browser review is available; Orca status flags (desktopWindowStatus, identity/profile
+ * support, a tab with loaded:false) are not evidence either way.
+ */
+export function reviewCheck(options) {
+  const opened = reviewOpen(options);
+  if (!opened.ok) return opened;
+  const repoRoot = mainCheckout(options.exec ?? defaultExec, options.repoRoot);
+  const closed = closeTab(options.exec ?? defaultExec, repoRoot, opened.pageId);
+  return { ok: true, ready: true, url: opened.url, probeTabClosed: closed };
+}
+
 /** Fill the composer, verify the draft is exactly the message, click Send, require a project chat URL. */
 export function reviewSend({ repoRoot, exec = defaultExec, pageId, message }) {
   repoRoot = mainCheckout(exec, repoRoot);

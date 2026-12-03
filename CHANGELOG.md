@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.9 - 2026-12-03
+
+- Add the read-only `orca review-check` guard (Pi and Claude adapters). It proves ChatGPT review is ready (configured project page, logged in, composer present), closes its probe tab and creates no chat, returning `ok: true, ready: true` or a refusal code. Fleet and flow preflight now require it instead of the vague "confirm browser automation is available". A coordinator had refused to start a fleet after reading unrelated Orca status signals (`desktopWindowStatus: blocked`, `browser identity` unsupported, `tab profile list` unavailable from an SSH/headless host, a tab with `loaded: false`) although review worked. The skills now say that only `review-check` refusals are browser blockers and that those signals are not evidence either way.
+- Fix the worktree-creation command in both skills: `worktree create` requires `--name`, and `--retry-launch` only works with `--agent`, which would launch an agent outside `worker-start`, so it is no longer part of the command. Ambiguous creation is resolved by inspecting `worktree list` and reusing the exact worktree.
+- Add regressions for `review-check` (ready, closes its probe tab, no fill/click, fails closed) and for the skill wording.
+
 ## 0.4.8 - 2026-12-03
 
 - Document the Claude Code install explicitly. A project can list the plugin under `enabledPlugins` while it is not installed (`claude plugin list` shows no entry, `installed_plugins.json` is empty), in which case the `orca-fleet`/`orca-flow` skills and `orca_guard` silently do not exist and the coordinator cannot even read the instruction to confirm the guard. `docs/installing.md` now gives the install command, the verification steps (`claude plugin list`, `claude plugin details`, `orca_guard` visible after restart) and states that enabled is not installed.

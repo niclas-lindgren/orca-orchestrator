@@ -13,7 +13,7 @@ const allowed = {
     "auth-check", "founder-resume", "repair-record", "repair-status",
     "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget",
   ]),
-  orca: new Set(["verify-head", "resume-report", "launch-check", "cleanup", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
+  orca: new Set(["verify-head", "resume-report", "launch-check", "cleanup", "review-check", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
 };
 
 const tool = {
