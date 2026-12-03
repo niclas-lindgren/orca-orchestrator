@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.10 - 2026-12-03
+
+- `launch-check` no longer reports `DUPLICATE_TASKS` for a Task the coordinator closed as `completed` natively (for example a superseded duplicate whose only worker had failed). Native Task status now overrides the dispatch-state heuristic when more than one Task looks unfinished; if Task status cannot be read the check stays blocked. An `unverifiable` worker still blocks as `EXISTING_WORKER`: only an explicit `liveness: exited` proves exit.
+
 ## 0.4.9 - 2026-12-03
 
 - Add the read-only `orca review-check` guard (Pi and Claude adapters). It proves ChatGPT review is ready (configured project page, logged in, composer present), closes its probe tab and creates no chat, returning `ok: true, ready: true` or a refusal code. Fleet and flow preflight now require it instead of the vague "confirm browser automation is available". A coordinator had refused to start a fleet after reading unrelated Orca status signals (`desktopWindowStatus: blocked`, `browser identity` unsupported, `tab profile list` unavailable from an SSH/headless host, a tab with `loaded: false`) although review worked. The skills now say that only `review-check` refusals are browser blockers and that those signals are not evidence either way.

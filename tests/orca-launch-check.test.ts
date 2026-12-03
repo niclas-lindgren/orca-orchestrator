@@ -12,12 +12,15 @@ type Row = Record<string, unknown>;
 const row = (over: Row): Row => ({ dispatchId: "ctx_x", taskId: "task_1", state: "failed", liveness: "exited", workspace: `repo::${WT}`, ...over });
 
 // Scripted Orca: pages of worker rows, newest first, like the real worker-list.
-function world(pages: Row[][], { fail = false, scope = "all" }: { fail?: boolean; scope?: string } = {}) {
+function world(pages: Row[][], { fail = false, scope = "all", tasks }: { fail?: boolean; scope?: string; tasks?: Record<string, string> } = {}) {
   const calls: string[][] = [];
   const exec = ((command: string, args: string[]) => {
     calls.push([command, ...args]);
     if (command === "git") return { status: 0, stdout: `worktree ${WT}\nHEAD abc\nbranch refs/heads/agent/issue-960\n`, stderr: "" };
     if (fail) return { status: 1, stdout: "", stderr: "orca down" };
+    // Native Task status, as `orchestration run-list` / `task-list --run` report it.
+    if (tasks && args.includes("run-list")) return { status: 0, stdout: JSON.stringify({ ok: true, result: { runs: [{ id: "run_1" }] } }), stderr: "" };
+    if (tasks && args.includes("task-list")) return { status: 0, stdout: JSON.stringify({ ok: true, result: { tasks: Object.entries(tasks).map(([id, status]) => ({ id, status })) } }), stderr: "" };
     const at = args.includes("--cursor") ? Number(args[args.indexOf("--cursor") + 1]) : 0;
     const nextCursor = at + 1 < pages.length ? String(at + 1) : null;
     return { status: 0, stdout: JSON.stringify({ ok: true, result: { workers: pages[at] ?? [], nextCursor, scope: { source: scope } } }), stderr: "" };
@@ -45,6 +48,22 @@ describe("launch-check: the verdict a coordinator must obey before every worker-
   it("blocks a second Task for the same worktree (the duplicate-agent bug)", () => {
     const v = check(world([[row({ dispatchId: "ctx_b", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1" })]]));
     expect(v).toMatchObject({ ok: false, code: "DUPLICATE_TASKS", tasks: ["task_2", "task_1"] });
+  });
+
+  it("does not count a Task the coordinator closed as completed (a superseded duplicate)", () => {
+    const rows = [[row({ dispatchId: "ctx_b", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1" })]];
+    const v = check(world(rows, { tasks: { task_1: "completed", task_2: "blocked" } }));
+    expect(v).toMatchObject({ ok: true, verdict: "ALLOW", code: "RETRY_SAME_TASK", taskId: "task_2" });
+  });
+
+  it("still blocks two Tasks when neither is completed natively", () => {
+    const rows = [[row({ dispatchId: "ctx_b", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1" })]];
+    expect(check(world(rows, { tasks: { task_1: "failed", task_2: "blocked" } }))).toMatchObject({ ok: false, code: "DUPLICATE_TASKS" });
+  });
+
+  it("stays blocked when native Task status cannot be read", () => {
+    const rows = [[row({ dispatchId: "ctx_b", taskId: "task_2" }), row({ dispatchId: "ctx_a", taskId: "task_1" })]];
+    expect(check(world(rows))).toMatchObject({ ok: false, code: "DUPLICATE_TASKS" });
   });
 
   it("allows only a same-Task retry of the newest dead dispatch, never --spec", () => {

@@ -42,6 +42,31 @@ function listAllWorkers(exec, repoRoot) {
   return { ok: false, error: `worker-list has more than ${MAX_PAGES} pages; cannot prove the worktree is free` };
 }
 
+// Native Task status is the authority on whether a Task is finished: a Task the coordinator closed
+// as `completed` (for example a superseded duplicate whose worker failed) must not count as open just
+// because its last dispatch did not end in `succeeded`. Unreadable evidence returns an empty set, so
+// the check stays conservative and keeps counting the Task as unfinished.
+function completedTaskIds(exec, repoRoot) {
+  const run = (args) => {
+    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args], repoRoot);
+    try {
+      const parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
+      return parsed?.ok ? parsed.result : null;
+    } catch {
+      return null;
+    }
+  };
+  const done = new Set();
+  const runs = run(["orchestration", "run-list", "--json"])?.runs;
+  if (!Array.isArray(runs)) return done;
+  for (const entry of runs) {
+    const tasks = run(["orchestration", "task-list", "--run", entry.id, "--json"])?.tasks;
+    if (!Array.isArray(tasks)) continue;
+    for (const task of tasks) if (task?.id && task.status === "completed") done.add(task.id);
+  }
+  return done;
+}
+
 /**
  * @param {{ repoRoot: string, issue: number, worktree?: string, db: import("node:sqlite").DatabaseSync, exec?: typeof defaultExec }} options
  */
@@ -89,7 +114,9 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
   // 4. One issue has one OPEN Task. A Task that has succeeded is finished history (a native `send` to a
   // finished worker legitimately opens a follow-up Task after it), so only unfinished Tasks count.
   const taskIds = [...new Set(here.map((worker) => worker.taskId).filter(Boolean))];
-  const open = taskIds.filter((id) => !here.some((worker) => worker.taskId === id && worker.state === "succeeded"));
+  const unfinished = taskIds.filter((id) => !here.some((worker) => worker.taskId === id && worker.state === "succeeded"));
+  const completed = unfinished.length > 1 ? completedTaskIds(exec, repoRoot) : new Set();
+  const open = unfinished.filter((id) => !completed.has(id));
   if (open.length > 1) {
     return block("DUPLICATE_TASKS", `this worktree has ${open.length} unfinished Tasks (${open.join(", ")}); an issue has exactly one open Task. Never create another.`, { worktree: path, tasks: open, workers: here });
   }
