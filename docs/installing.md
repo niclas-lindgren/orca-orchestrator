@@ -67,7 +67,22 @@ claude --plugin-dir /path/to/orca-orchestrator
 
 The plugin root contains `.mcp.json`, which starts the dependency-free `bin/orca-orchestrator-mcp.mjs` server and exposes `orca_guard`. `${CLAUDE_PROJECT_DIR}` is passed as the repository root; `${CLAUDE_PLUGIN_ROOT}` resolves the bundled server.
 
-After installation, confirm the MCP server is connected and its `orca_guard` tool is visible before claiming an issue.
+Install from the marketplace (user scope by default):
+
+```bash
+claude plugin marketplace add niclas-lindgren/orca-orchestrator   # once
+claude plugin install orca-orchestrator@orca-orchestrator-marketplace
+claude plugin update orca-orchestrator@orca-orchestrator-marketplace   # later updates
+```
+
+**Enabled is not installed.** A repository's `.claude/settings.json` may list `orca-orchestrator@orca-orchestrator-marketplace` under `enabledPlugins`, and the marketplace may be registered, yet the plugin can still be missing. Nothing then reports the gap: the `orca-fleet`/`orca-flow` skills and `orca_guard` simply do not exist. Verify the actual install:
+
+```bash
+claude plugin list | grep orca-orchestrator      # must show the plugin, scope and "enabled"
+claude plugin details orca-orchestrator          # skills, MCP server and projected token cost
+```
+
+Restart Claude Code after installing or updating; a running session does not pick the plugin up. After installation, confirm the MCP server is connected and its `orca_guard` tool is visible before claiming an issue. If `/orca-fleet` or `orca_guard` is missing, stop: claim nothing.
 
 ## Consumer repository setup
 

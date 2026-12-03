@@ -1,4 +1,7 @@
 {
   "name": "orca-orchestrator",
-  "description": "Shared Orca issue-delivery and fleet skills"
+  "description": "Shared Orca issue-delivery and fleet skills",
+  "author": {
+    "name": "Orca Orchestrator"
+  }
 }

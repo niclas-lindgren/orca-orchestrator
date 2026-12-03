@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.4.8 - 2026-12-03
+
+- Document the Claude Code install explicitly. A project can list the plugin under `enabledPlugins` while it is not installed (`claude plugin list` shows no entry, `installed_plugins.json` is empty), in which case the `orca-fleet`/`orca-flow` skills and `orca_guard` silently do not exist and the coordinator cannot even read the instruction to confirm the guard. `docs/installing.md` now gives the install command, the verification steps (`claude plugin list`, `claude plugin details`, `orca_guard` visible after restart) and states that enabled is not installed.
+- Declare `author` in `.claude-plugin/plugin.json` (removes the validator warning). `version` stays intentionally undeclared so Claude updates track the git commit.
+
 ## 0.4.7 - 2026-12-01
 
 - Fix `worktreeKey` (used by `launch-check` and `WORKTREE_IN_USE`): resolve the original pathname with the OS's symlink semantics (`realpath.native`) before falling back to textual normalization. Collapsing `..` first treated `/link/../x` as the parent of the link instead of the parent of its target, so one live worker could be missed and two different checkouts could compare equal. Added a real-symlink regression.
