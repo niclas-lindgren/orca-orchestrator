@@ -10,6 +10,8 @@ Follow [worker continuation and wait ownership](../../orca-flow/references/worke
 
 The coordinator alone owns: the lease (`claim`, `renew`, `adopt`, `release`), protected-domain authority (`auth-check`, `founder-resume`), CI, `verify-head`, the merge, unbinding and cleanup, and the decision to accept a verdict. A worker's report is a claim, not approval. Delegation moves the review *iterations*, never the *decision*.
 
+Read [browser routing and interrupted sends](../../orca-flow/references/browser-review.md). On host loss or ambiguous Send, retain the exact page/request and report the blocker; use `review-reconcile` rather than resubmitting. Read-only reconciliation is not release of the browser slot or review approval. A confirmed send still needs successful `review-record` before waiting or acceptance.
+
 ## Cross-worktree page discovery
 
 Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.

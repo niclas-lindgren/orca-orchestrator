@@ -61,6 +61,12 @@ consumer checkout. The same package also loads the canonical skills below.
 | `orca-flow` | One session takes one issue from the default branch to a squash-merged PR, with a fresh-context ChatGPT review in between. |
 | `orca-fleet` | One coordinating session launches several independent issues in parallel as child worktrees, then reviews and merges them one at a time. |
 
+**Browser review reliability**: [routing and interrupted sends](skills/orca-flow/references/browser-review.md)
+explains Ubuntu-runtime versus desktop-hosted pages. `review-diagnostics [--page PAGE_ID]` reports
+runtime/tab/browser evidence without changing tabs. Exact-URL guards pin sensitive operations;
+hash-only send intents and `review-reconcile --page PAGE_ID --message-file FILE` prevent blind
+resubmission after disconnection. Existing review, lease and exact-head gates remain mandatory.
+
 **Worker continuation**: flow, fleet and generated worker briefs share a
 [checkpoint-and-wait protocol](skills/orca-flow/references/worker-continuation.md).
 An existing designated `TASK.md`, when present, preserves progress, validation evidence and the

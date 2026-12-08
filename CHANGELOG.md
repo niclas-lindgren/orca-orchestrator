@@ -6,7 +6,9 @@
 
 - Discover review tabs with `orca tab list --worktree all` instead of the caller-worktree default. Coordinators can now find an exact worker-owned page during review send/read/wait and guarded deletion; page-id, configured-project and first-message checks remain unchanged. Review-tab creation stays anchored to the main checkout.
 - Pin composer fills, send clicks and destructive chat-deletion clicks to `--page` explicitly, so discovering a page in another worktree cannot redirect an action to the caller's active tab. Document global discovery versus ownership in flow/fleet review guidance; global visibility never permits unrelated-chat reuse or bulk cleanup.
-- Add regressions for worker-only tabs, decoy/missing pages, wrong-project refusal, pinned send/delete actions and cross-worktree discovery guidance.
+- Add read-only `review-diagnostics [--page PAGE_ID]` and `review-reconcile --page PAGE_ID --message-file FILE` to both installed guard adapters. Diagnostics separates runtime/local-backend warnings from actual page reachability and self-reported browser metadata; it does not assume the worker's host owns the browser. Honor `ORCA_CLI_COMMAND`, avoid desktop tab switching/focus and pin sensitive reads/fill/send/delete with exact-URL guards, failing closed when unavailable.
+- Persist hash-only send intent and a structured user-message baseline before Send, serialize per-page sends, and reconcile visible submission after transport loss instead of clicking twice. Preserve unrelated drafts and uncertain state; crash locks never expire automatically. Confirmed submission is not review approval, and native lease, review-slot, chat-record and exact-head acceptance rules remain unchanged. Document cross-host routing and operator-led recovery without installing a browser or changing login/profile settings.
+- Add regressions for worker-only tabs, decoy/missing pages, wrong-project refusal, URL navigation races, unsupported guards, pinned send/delete actions, ambiguous send recovery, duplicate/concurrent requests, structured message evidence and read-only cross-host diagnostics.
 
 ## 0.4.11 - 2026-12-08
 

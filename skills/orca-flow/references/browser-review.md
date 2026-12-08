@@ -1,0 +1,46 @@
+# Browser review routing and interrupted sends
+
+Use the installed guard adapters for review commands. Native Orca owns browser routing and page hosting; this package does not install Chromium, change profiles/logins or move pages between machines.
+
+## Diagnose the actual route
+
+```text
+GUARD orca review-diagnostics
+GUARD orca review-diagnostics --page PAGE_ID
+```
+
+These are read-only: list tabs across worktrees and, for a supplied exact page, evaluate browser metadata under an exact URL guard. They do not open a probe tab, switch/focus tabs, fill, send, or delete. The result separates the CLI/execution platform, target runtime/version/local backend warnings, tab worktree/profile metadata, and the pinned page's reachability/self-reported browser platform and user agent. Missing/unsupported metadata stays unknown; do not turn a user agent into a physical device identity. An unsupported browser-identity command is not itself a review blocker.
+
+An Ubuntu agent can call Ubuntu's Orca runtime while the page is hosted by a connected Mac desktop. The tab's worker worktree is ownership/routing context, not the browser engine's physical machine. An unconfigured local headless backend or blocked desktop-window status is not proof that a desktop-bridged page is unavailable. Conversely, listing a saved tab is not proof it is reachable or logged in. Use the exact-page diagnostic for reachability and `review-check` for project/login/composer readiness; neither is review approval. Do not run a new readiness probe while another worker holds the exclusive review slot.
+
+The review adapter honors `ORCA_CLI_COMMAND` when set. It discovers tabs with `tab list --worktree all` but never selects the first active tab. Actions are pinned with `--page` and sensitive reads/fill/send/delete steps also require `--expect-url`. A navigation mismatch or runtime unable to honor URL guards fails closed; do not retry without the guard. Normal page operations do not switch/focus the user's desktop or require the page to be active.
+
+## Submit once, reconcile uncertainty
+
+Preserve the exact request file, page id, issue/PR/head and native review-slot owner before sending:
+
+```text
+GUARD orca review-send --page PAGE_ID --message-file MESSAGE_FILE
+```
+
+The adapter records a hash-only send intent and the structured user-message baseline before clicking Send, then verifies that exactly one matching new user message is visible on that pinned project conversation. A conversation URL alone is not submission proof. The receipt's `submission: confirmed` proves visible submission only, not generation completion, a verdict, exact-head acceptance or merge authority. Record the resulting review chat through the existing `review-record` guard before continuing.
+
+State lives under the repository's configured state directory in `review-sends/`. It records page/URL identity, message hashes, message count, timestamps and attempt/confirmation state, not raw prompts, cookies or conversation contents. A per-page lock serializes sends. Preserve this state with the issue's recovery artifacts; deleting it removes duplicate-send protection. Do not edit it to force a resend or bypass a refusal. If state cannot be read/written, sending fails closed.
+
+If Send, its reply or subsequent page access fails, **do not resubmit, open another chat, or assume the request was not delivered**. Restore the hosting desktop/connection if necessary, then run:
+
+```text
+GUARD orca review-reconcile --page PAGE_ID --message-file MESSAGE_FILE
+```
+
+Reconciliation is read-only: it compares the durable intent with the exact page, conversation and new user-message evidence. It never fills/clicks, retries, clears a lock or changes the durable record. A missing/changed message, changed conversation, missing intent, virtualized/truncated history or a still-unavailable browser is an unresolved blocker, not permission to resend. Preserve evidence and report it to the coordinator. For a confirmed request, reconcile the existing durable chat record under the live lease before waiting/reading; do not create another review chat.
+
+Re-invoking `review-send` with the **same** request and intact intent performs reconciliation only, never another Send click; on confirmation it can finalize that send receipt. This can finalize an interrupted request before an authorized later dispute is sent. Different requests are blocked while the prior send is ambiguous; previously submitted message hashes cannot be replayed as new requests on that page. Sequential disputes still require the existing review-slot, authorization and complete-exchange rules. An unrelated composer draft is preserved rather than overwritten.
+
+A crash may leave a `.lock` file. Locks do not expire on timeout, and even successful read-only reconciliation does not clear them. Report `SEND_LOCKED` and its exact path. Only an operator who has independently established the sender is stopped and reconciled its intent may arrange lock recovery; this protocol provides no automatic lock deletion or lifecycle stop/retry authority.
+
+## Browser-host loss and review acceptance
+
+`BROWSER_HOST_UNAVAILABLE` means the exact hosting browser cannot currently be reached. `SEND_UNCONFIRMED` after a click means the request may have been delivered; its `causeCode` can identify host loss or URL mismatch. Keep the existing page, request file, native question/request ids and review provenance. Report the next actor and action (for example, human restores Mac Orca connection, coordinator reconciles this page). Continue independent work only where authorized. Silence or a disconnected Mac does not release a shared browser slot or prove a worker exited.
+
+After restoration, reconcile first, then use the existing bounded `review-wait`/`review-read` flow. No automatic new chat, host migration, login reset, worker restart or blind inference replay is authorized. The reply reader's completion signal remains advisory; the coordinator must still inspect the recorded exchange, requested exact PR head and verdict under the existing fresh-review/authority/CI/exact-head gates. A diagnostic or submission receipt never substitutes for that acceptance.

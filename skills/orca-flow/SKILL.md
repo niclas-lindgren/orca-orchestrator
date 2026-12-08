@@ -165,7 +165,7 @@ Require the worker to run the configured gate exactly; do not substitute a weake
 
 ## Fresh independent review
 
-Every merge attempt requires a fresh ChatGPT review of the current PR head.
+Every merge attempt requires a fresh ChatGPT review of the current PR head. Read [browser routing and interrupted sends](references/browser-review.md) before browser review or browser recovery. Use `review-diagnostics --page PAGE_ID` to distinguish runtime warnings from actual page reachability. On an ambiguous send, preserve the exact page/request and use `review-reconcile`; never blindly resend or open a replacement chat.
 
 1. Call `GUARD orca review-open` and record the page id.
 2. Write a review request file naming repository, PR, exact head SHA, issue acceptance criteria, and asking for prioritized actionable findings with file/line evidence.

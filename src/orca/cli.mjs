@@ -20,7 +20,7 @@ import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { launchCheck } from "./launch-check.mjs";
-import { reviewCheck, reviewDelete, reviewOpen, reviewRead, reviewSend, reviewWait } from "./review-browser.mjs";
+import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -34,6 +34,10 @@ export function parseArgs(argv) {
     }
     flags[key.slice(2)] = value;
   }
+  if (command === "review-diagnostics") {
+    if (Object.keys(flags).some((key) => key !== "page")) return { error: "review-diagnostics accepts only --page" };
+    return { command, ...(flags.page ? { pageId: flags.page } : {}) };
+  }
   if (command === "launch-check") {
     const n = Number(flags.issue);
     if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
@@ -43,9 +47,9 @@ export function parseArgs(argv) {
     const n = Number(flags.issue);
     return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
   }
-  if (["review-send", "review-read", "review-wait", "review-delete"].includes(command)) {
+  if (["review-send", "review-reconcile", "review-read", "review-wait", "review-delete"].includes(command)) {
     if (!flags.page) return { error: `${command} requires --page` };
-    if (["review-send", "review-delete"].includes(command) && !flags["message-file"]) return { error: `${command} requires --message-file` };
+    if (["review-send", "review-reconcile", "review-delete"].includes(command) && !flags["message-file"]) return { error: `${command} requires --message-file` };
     if (flags["project-id"] && command !== "review-delete") {
       return { error: "--project-id is only supported by review-delete" };
     }
@@ -104,7 +108,7 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     const base = { repoRoot, exec };
     // Only the commands that use the message file read it; a stray --message-file elsewhere is ignored.
     let messageText;
-    if (["review-send", "review-delete"].includes(command)) {
+    if (["review-send", "review-reconcile", "review-delete"].includes(command)) {
       try {
         messageText = readFileSync(parsed.messageFile, "utf8");
       } catch (error) {
@@ -113,6 +117,8 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     }
     const receipt = command === "review-open" ? reviewOpen(base)
       : command === "review-check" ? reviewCheck(base)
+      : command === "review-diagnostics" ? reviewDiagnostics({ ...base, pageId: parsed.pageId })
+      : command === "review-reconcile" ? reviewReconcile({ ...base, pageId: parsed.pageId, message: messageText.trim() })
       : command === "review-send" ? reviewSend({ ...base, pageId: parsed.pageId, message: messageText.trim() })
       : command === "review-delete" ? reviewDelete({ ...base, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
       : command === "review-read" ? reviewRead({ ...base, pageId: parsed.pageId })

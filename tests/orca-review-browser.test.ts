@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import {
   composerDraftText,
@@ -8,9 +11,18 @@ import {
   reviewCheck,
   reviewOpen,
   reviewRead,
-  reviewSend,
+  reviewSend as sendReview,
   reviewWait,
 } from "../src/orca/review-browser.mjs";
+
+let stateRoot: string;
+let worlds: Map<unknown, string>;
+beforeEach(() => { stateRoot = mkdtempSync(join(tmpdir(), "review-browser-")); worlds = new Map(); });
+afterEach(() => rmSync(stateRoot, { recursive: true, force: true }));
+const reviewSend = (options: Parameters<typeof sendReview>[0]) => {
+  if (!worlds.has(options.exec)) worlds.set(options.exec, join(stateRoot, String(worlds.size)));
+  return sendReview({ stateDir: worlds.get(options.exec), ...options });
+};
 
 const PAGE = "page-1";
 const PROJECT = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655/project";
@@ -27,6 +39,7 @@ type State = {
   blocked: boolean;
   inflateBlankLines?: boolean;
   workerScoped?: boolean;
+  messages?: string[];
 };
 
 function fakeOrca(over: Partial<State> = {}) {
@@ -83,11 +96,14 @@ function fakeOrca(over: Partial<State> = {}) {
       return ok({ filled: "e1" });
     }
     if (cmd === "click") {
+      state.messages = [...(state.messages ?? []), state.draft];
+      state.draft = "";
       state.url = state.sentUrl;
       return ok({ clicked: "e2" });
     }
     if (cmd === "eval") {
       const expr = a[a.indexOf("--expression") + 1];
+      if (expr.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages ?? []) });
       return ok({
         result: expr.includes("ChatGPT said")
           ? JSON.stringify({
@@ -127,7 +143,6 @@ describe("orca review browser", () => {
 
   it.each([
     ["wrong project", { url: "https://chatgpt.com/c/abc" }, "WRONG_PROJECT"],
-    ["inactive page", { active: false }, "PAGE_NOT_ACTIVE"],
     ["missing composer", { composer: "Something else" }, "COMPOSER_MISSING"],
   ])("review-open fails closed: %s", (_n, over, code) => {
     expect(
@@ -160,6 +175,12 @@ describe("orca review browser", () => {
     const f = fakeOrca();
     reviewOpen({ repoRoot: "/repo/.worktrees/issue-1", exec: f.exec });
     expect([...f.orcaCwds]).toEqual(["/repo"]);
+  });
+
+  it("works on an inactive pinned page without switching or focusing the desktop", () => {
+    const f = fakeOrca({ active: false });
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "review" })).toMatchObject({ ok: true });
+    expect(f.calls.some((c) => c.startsWith("tab switch") || c.includes("--focus"))).toBe(false);
   });
 
   it("review-send fills, verifies the draft, clicks Send and requires a project chat URL", () => {
@@ -302,7 +323,7 @@ describe("orca review browser", () => {
     const f = fakeOrca({ sentUrl: "https://chatgpt.com/c/abc" });
     expect(
       reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m" }),
-    ).toMatchObject({ ok: false, code: "NOT_A_PROJECT_CHAT" });
+    ).toMatchObject({ ok: false, code: "WRONG_PROJECT" });
     const g = fakeOrca({ url: "https://chatgpt.com/c/abc" });
     expect(
       reviewSend({ repoRoot: ".", exec: g.exec, pageId: PAGE, message: "m" }),

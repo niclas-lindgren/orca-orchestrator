@@ -3,6 +3,8 @@
 import { spawnSync } from "node:child_process";
 
 import { requireSetting } from "../config.mjs";
+import { defaultStateDir } from "../auto/state.mjs";
+import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSendIntent } from "./review-send-state.mjs";
 
 // Every review/consult chat must live in the repository's configured ChatGPT project
 // (`review.projectId` / `review.projectName` in orca.config.json). The slug after the id is optional
@@ -36,14 +38,20 @@ const normDraft = (t) => t.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "
 const refuse = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
 
 function orca(exec, cwd, args) {
-  const result = exec("orca", [...args, "--json"], cwd);
-  if (result.status !== 0) return { error: (result.stderr || result.stdout || "").trim().slice(0, 300) };
+  const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd);
   try {
     const body = JSON.parse(result.stdout);
-    return body.ok === false ? { error: body.error?.message ?? "orca error" } : { value: body.result ?? {} };
-  } catch {
-    return { error: "orca returned invalid JSON" };
+    if (body.ok === false) return { error: body.error?.message ?? "orca error", code: body.error?.code };
+    if (result.status === 0) return { value: body.result ?? {} };
+  } catch { /* Fall through to bounded transport/parse failure. */ }
+  return { error: (result.stderr || "orca returned invalid JSON or failed").trim().slice(0, 300) };
+}
+
+function browserFailure(stage, result) {
+  if (result.code === "browser_host_unavailable") {
+    return { ...refuse("BROWSER_HOST_UNAVAILABLE", "The desktop hosting this page is unavailable. Restore its connection and reconcile the same page; do not create a replacement chat."), stage, causeCode: result.code };
   }
+  return { ...refuse(stage, result.error), ...(result.code ? { causeCode: result.code } : {}) };
 }
 
 export function isReviewProjectUrl(
@@ -72,26 +80,23 @@ export function conversationId(url) {
 
 function activeTab(exec, cwd, pageId) {
   const tabs = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
-  if (tabs.error) return refuse("TAB_LIST_FAILED", tabs.error);
+  if (tabs.error) return browserFailure("TAB_LIST_FAILED", tabs);
   const tab = (tabs.value.tabs ?? []).find((t) => t.browserPageId === pageId);
   if (!tab) return refuse("PAGE_NOT_FOUND", pageId);
   return { ok: true, tab };
 }
 
-/** Focus the page, then prove it is the active tab and still inside the expected project. */
+/** Resolve an exact page without switching the user's visible tab or requiring it to be active. */
 function focus(exec, cwd, pageId, projectId = reviewProjectId()) {
-  const switched = orca(exec, cwd, ["tab", "switch", "--page", pageId, "--focus"]);
-  if (switched.error) return refuse("FOCUS_FAILED", switched.error);
   const found = activeTab(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (found.tab.active !== true) return refuse("PAGE_NOT_ACTIVE", pageId);
   if (!isReviewProjectUrl(found.tab.url, { projectId })) return refuse("WRONG_PROJECT", found.tab.url);
   return { ok: true, url: found.tab.url };
 }
 
-function snapshot(exec, cwd, pageId) {
-  const snap = orca(exec, cwd, ["snapshot", "--page", pageId]);
-  if (snap.error) return refuse("SNAPSHOT_FAILED", snap.error);
+function snapshot(exec, cwd, pageId, expectedUrl) {
+  const snap = orca(exec, cwd, ["snapshot", "--page", pageId, ...(expectedUrl ? ["--expect-url", expectedUrl] : [])]);
+  if (snap.error) return browserFailure("SNAPSHOT_FAILED", snap);
   const refs = Object.entries(snap.value.refs ?? {}).map(([ref, v]) => ({ ref, ...v }));
   return {
     ok: true,
@@ -104,9 +109,9 @@ function snapshot(exec, cwd, pageId) {
 const findRef = (refs, role, names) =>
   refs.find((r) => r.role === role && names.some((n) => r.name === n))?.ref;
 
-function evaluate(exec, cwd, pageId, expression) {
-  const r = orca(exec, cwd, ["eval", "--page", pageId, "--expression", expression]);
-  return r.error ? refuse("EVAL_FAILED", r.error) : { ok: true, text: String(r.value.result ?? "") };
+function evaluate(exec, cwd, pageId, expression, expectedUrl) {
+  const r = orca(exec, cwd, ["eval", "--page", pageId, "--expression", expression, ...(expectedUrl ? ["--expect-url", expectedUrl] : [])]);
+  return r.error ? browserFailure("EVAL_FAILED", r) : { ok: true, text: String(r.value.result ?? "") };
 }
 
 export function composerDraftText(element) {
@@ -143,14 +148,14 @@ const REPLY_JS =
 export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000 }) {
   repoRoot = mainCheckout(exec, repoRoot);
   const created = orca(exec, repoRoot, ["tab", "create", "--url", reviewProjectUrl()]);
-  if (created.error) return refuse("BROWSER_UNAVAILABLE", created.error);
+  if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
   const pageId = created.value.browserPageId;
   const focused = focus(exec, repoRoot, pageId);
   if (!focused.ok) return focused;
   // The page is still loading right after create; poll for the composer before giving up.
   let snap;
   for (let i = 0; i < attempts; i += 1) {
-    snap = snapshot(exec, repoRoot, pageId);
+    snap = snapshot(exec, repoRoot, pageId, focused.url);
     if (!snap.ok) return snap;
     if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
@@ -176,32 +181,147 @@ export function reviewCheck(options) {
   return { ok: true, ready: true, url: opened.url, probeTabClosed: closed };
 }
 
-/** Fill the composer, verify the draft is exactly the message, click Send, require a project chat URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message }) {
+// Read structured user messages only; page-wide text is not submission proof.
+export function submittedUserMessages(document) {
+  const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
+  const users = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  return users.map((user) => {
+    const message = user.querySelector('.whitespace-pre-wrap') || user;
+    return message.innerText ?? message.textContent ?? "";
+  });
+}
+const SUBMITTED_MESSAGES_JS = `JSON.stringify((${submittedUserMessages.toString()})(document))`;
+
+function submittedMessages(exec, cwd, pageId, url) {
+  const result = evaluate(exec, cwd, pageId, SUBMITTED_MESSAGES_JS, url);
+  if (!result.ok) return result;
+  try {
+    const messages = JSON.parse(result.text);
+    if (!Array.isArray(messages) || messages.some((m) => typeof m !== "string")) throw new Error();
+    return { ok: true, messages };
+  } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
+}
+
+function reconcileIntent(exec, cwd, pageId, message, intent) {
+  if (!intent || intent.pageId !== pageId || intent.messageHash !== messageHash(normDraft(message))) {
+    return refuse("SEND_INTENT_MISMATCH", "No matching durable send intent. Preserve the page and inspect it; do not resend.");
+  }
+  const found = focus(exec, cwd, pageId);
+  if (!found.ok) return found;
+  if (!isReviewProjectUrl(found.url, { conversation: true }) ||
+      (conversationId(intent.url) && found.url !== intent.url) ||
+      (intent.sentUrl && found.url !== intent.sentUrl)) {
+    return refuse("SEND_UNCONFIRMED", "The pinned page is not the intended conversation; do not resend.");
+  }
+  const submitted = submittedMessages(exec, cwd, pageId, found.url);
+  if (!submitted.ok) return submitted;
+  if (submitted.messages.length !== intent.beforeCount + 1 ||
+      messageHash(normDraft(submitted.messages.at(-1) ?? "")) !== intent.messageHash) {
+    return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
+  }
+  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash };
+}
+
+/** Read-only reconciliation: never fills, clicks, creates a chat, clears a lock or retries a send. */
+export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
   repoRoot = mainCheckout(exec, repoRoot);
-  let focused = focus(exec, repoRoot, pageId);
-  if (!focused.ok) return focused;
-  const before = snapshot(exec, repoRoot, pageId);
-  if (!before.ok) return before;
-  const composer = findRef(before.refs, "textbox", composerNames());
-  if (!composer) return refuse("COMPOSER_MISSING", before.origin);
-  const filled = orca(exec, repoRoot, ["fill", "--page", pageId, "--element", composer, "--value", message]);
-  if (filled.error) return refuse("FILL_FAILED", filled.error);
-  const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS);
-  if (!draft.ok) return draft;
-  if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
-  const after = snapshot(exec, repoRoot, pageId);
-  if (!after.ok) return after;
-  const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
-  if (!send) return refuse("SEND_MISSING", after.origin);
-  focused = focus(exec, repoRoot, pageId);
-  if (!focused.ok) return focused;
-  const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--element", send]);
-  if (clicked.error) return refuse("CLICK_FAILED", clicked.error);
-  const sent = activeTab(exec, repoRoot, pageId);
-  if (!sent.ok) return sent;
-  if (!isReviewProjectUrl(sent.tab.url, { conversation: true })) return refuse("NOT_A_PROJECT_CHAT", sent.tab.url);
-  return { ok: true, pageId, url: sent.tab.url };
+  try {
+    const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+    return reconcileIntent(exec, repoRoot, pageId, message, readSendIntent(paths));
+  } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
+}
+
+/** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
+  if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
+  repoRoot = mainCheckout(exec, repoRoot);
+  const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+  let release;
+  try {
+    release = acquireSendLock(paths);
+    if (!release) return { ...refuse("SEND_LOCKED", "Another send or a crashed sender owns this page. Use read-only review-reconcile; locks never expire automatically."), lockFile: paths.lock };
+    const previous = readSendIntent(paths);
+    if (previous?.history?.includes(messageHash(normDraft(message)))) return refuse("SEND_ALREADY_SUBMITTED", "This message hash was already submitted on this page; no resend is authorized.");
+    if (previous?.messageHash === messageHash(normDraft(message))) {
+      const reconciled = reconcileIntent(exec, repoRoot, pageId, message, previous);
+      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url });
+      return reconciled;
+    }
+    if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
+    const focused = focus(exec, repoRoot, pageId);
+    if (!focused.ok) return focused;
+    const baseline = submittedMessages(exec, repoRoot, pageId, focused.url);
+    if (!baseline.ok) return baseline;
+    // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
+    if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
+        baseline.messages.length !== previous.beforeCount + 1 ||
+        messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash)) {
+      return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
+    }
+    const before = snapshot(exec, repoRoot, pageId, focused.url);
+    if (!before.ok) return before;
+    const composer = findRef(before.refs, "textbox", composerNames());
+    if (!composer) return refuse("COMPOSER_MISSING", before.origin);
+    const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
+    if (!existingDraft.ok) return existingDraft;
+    if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) return refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it.");
+    const filled = orca(exec, repoRoot, ["fill", "--page", pageId, "--expect-url", focused.url, "--element", composer, "--value", message]);
+    if (filled.error) return browserFailure("FILL_FAILED", filled);
+    const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
+    if (!draft.ok) return draft;
+    if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
+    const after = snapshot(exec, repoRoot, pageId, focused.url);
+    if (!after.ok) return after;
+    const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    if (!send) return refuse("SEND_MISSING", after.origin);
+    const current = submittedMessages(exec, repoRoot, pageId, focused.url);
+    if (!current.ok) return current;
+    if (JSON.stringify(current.messages) !== JSON.stringify(baseline.messages)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
+    const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length,
+      messageHash: messageHash(normDraft(message)), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
+      state: "attempted", createdAt: new Date().toISOString() };
+    // Failure/crash from this point is ambiguous even if the browser reports an error.
+    writeSendIntent(paths, intent);
+    const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
+    if (clicked.error) return { ...refuse("SEND_UNCONFIRMED", "Send may have been delivered. Restore the browser host if needed and run review-reconcile with the same page/message file; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId };
+    const sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    if (!sent.ok) return sent;
+    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
+    return { ...sent, reconciled: false };
+  } catch (error) {
+    return refuse("SEND_STATE_UNAVAILABLE", `Send state could not be safely read or written; preserve the page and reconcile before any retry. ${String(error.message).slice(0, 200)}`);
+  } finally {
+    if (release) {
+      try { release(); } catch { return refuse("SEND_LOCK_RELEASE_FAILED", "Send lock could not be released. Preserve state and reconcile; do not remove it on timeout alone."); }
+    }
+  }
+}
+
+/** Read-only route diagnostics. A local headless warning is not a verdict on a bridged page. */
+export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
+  repoRoot = mainCheckout(exec, repoRoot);
+  const status = orca(exec, repoRoot, ["status"]);
+  const tabs = orca(exec, repoRoot, ["tab", "list", "--worktree", "all"]);
+  const runtime = status.value?.runtime;
+  const report = {
+    ok: true, cli: process.env.ORCA_CLI_COMMAND || "orca", executionPlatform: process.platform,
+    target: status.value?.target ?? null,
+    runtime: runtime ? { runtimeId: runtime.runtimeId, appVersion: runtime.appVersion, reachable: runtime.reachable, degradations: runtime.degradations ?? [] } : null,
+    statusError: status.error ?? null, tabListError: tabs.error ?? null,
+    tabs: (tabs.value?.tabs ?? []).map((t) => ({ pageId: t.browserPageId, worktreeId: t.worktreeId, url: t.url, profileId: t.profileId, profileLabel: t.profileLabel, loaded: t.loaded, browserHost: t.browserHost ?? null })),
+    note: "Tab ownership is not physical browser placement. Browser metadata is self-reported, not device identity. Local backend warnings do not prove a pinned page is unavailable; this is not login/composer readiness or review approval.",
+  };
+  if (pageId) {
+    const found = activeTab(exec, repoRoot, pageId);
+    if (!found.ok) return { ...report, ok: false, page: found };
+    const probe = evaluate(exec, repoRoot, pageId, "JSON.stringify({userAgent:navigator.userAgent,platform:navigator.platform,url:location.href})", found.tab.url);
+    let browser = null;
+    if (probe.ok) {
+      try { const p = JSON.parse(probe.text); browser = { userAgent: p.userAgent, platform: p.platform, url: p.url }; } catch { /* Unknown metadata, never infer physical host. */ }
+    }
+    return { ...report, ok: probe.ok, page: { pageId, reachable: probe.ok, browser, ...(probe.ok ? {} : { failure: probe }) } };
+  }
+  return { ...report, ok: !tabs.error };
 }
 
 /** One read of the latest reply. `complete` is true only when the disclaimer ends the text. */
@@ -210,12 +330,12 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId }) {
   const found = activeTab(exec, repoRoot, pageId);
   if (!found.ok) return found;
   if (!isReviewProjectUrl(found.tab.url)) return refuse("WRONG_PROJECT", found.tab.url);
-  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS);
+  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
   try { parsed = JSON.parse(reply.text); } catch { return refuse("EVAL_FAILED", "Unreadable page text"); }
   if (parsed.blocked) {
-    return refuse("BROWSER_CHALLENGE", "ChatGPT shows a Cloudflare/human check; complete it in the Orca browser, then rerun the send");
+    return refuse("BROWSER_CHALLENGE", "ChatGPT shows a Cloudflare/human check; complete it in the hosting browser, then reconcile the existing request. Do not resend blindly.");
   }
   // ChatGPT appends UI text ("Latest response", "Thinking effort") after the disclaimer, so the
   // reply is complete once the disclaimer appears, and the text stops at it.
@@ -317,7 +437,7 @@ export function reviewDelete({
   const deletedConversationId = conversationId(focused.url);
   if (!deletedConversationId) return refuse("NOT_A_PROJECT_CHAT", focused.url);
 
-  const first = evaluate(exec, repoRoot, pageId, FIRST_MESSAGE_JS);
+  const first = evaluate(exec, repoRoot, pageId, FIRST_MESSAGE_JS, focused.url);
   if (!first.ok) return first;
   const parsed = firstMessageResult(first.text);
   // The page-text fallback cannot tell UI-added lines (such as a reasoning-duration footer) from user
@@ -328,7 +448,7 @@ export function reviewDelete({
   }
 
   const step = (needRole, needNames, resolve) => {
-    const page = snapshot(exec, repoRoot, pageId);
+    const page = snapshot(exec, repoRoot, pageId, focused.url);
     if (!page.ok) return page;
     const names = Array.isArray(needNames) ? needNames : [needNames];
     const ref = resolve?.(page) ?? names.map((name) => refByName(page.refs, needRole, name)).find(Boolean);
@@ -337,8 +457,9 @@ export function reviewDelete({
     if (!f.ok) return f;
     // Every destructive click stays bound to the conversation whose first message was verified.
     if (conversationId(f.url) !== deletedConversationId) return refuse("CONVERSATION_CHANGED", f.url);
-    const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--element", ref]);
-    return clicked.error ? refuse("CLICK_FAILED", clicked.error) : { ok: true };
+    if (f.url !== focused.url) return refuse("CONVERSATION_CHANGED", f.url);
+    const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", ref]);
+    return clicked.error ? browserFailure("CLICK_FAILED", clicked) : { ok: true };
   };
   for (const [role, name, resolve] of [
     [

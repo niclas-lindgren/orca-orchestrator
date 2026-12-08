@@ -71,7 +71,7 @@ function fakeChat(first, { fallback = false } = {}) {
     if (command === "git") return { status: 0, stdout: "/r/.git\n", stderr: "" };
     if (sub === "tab switch") return ok();
     if (sub === "tab list") return ok({ tabs: [{ browserPageId: "p1", active: true, url: PROJECT_CHAT }] });
-    if (command === "orca" && args[0] === "eval") return ok({ result: JSON.stringify({ text: first, fallback }) });
+    if (args[0] === "eval") return ok({ result: JSON.stringify({ text: first, fallback }) });
     return { status: 1, stdout: "", stderr: "unexpected " + sub };
   };
   return { exec, calls };

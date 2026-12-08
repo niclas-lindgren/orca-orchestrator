@@ -1,0 +1,247 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
+import { reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedUserMessages } from "../src/orca/review-browser.mjs";
+import { acquireSendLock, sendStatePaths } from "../src/orca/review-send-state.mjs";
+import { main, parseArgs } from "../src/orca/cli.mjs";
+
+const PROJECT = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655/project";
+const CHAT = PROJECT.replace(/project$/, "c/review-1");
+let stateDir: string;
+beforeEach(() => { stateDir = mkdtempSync(join(tmpdir(), "review-route-")); });
+afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
+
+function browser() {
+  const state = { url: PROJECT, messages: [] as string[], draft: "", clicks: 0,
+    afterClickError: "", beforeClickUrl: "", lostHost: false, failFill: "", suppressSubmit: false };
+  const calls: string[][] = [];
+  const commands: string[] = [];
+  const ok = (result: unknown) => ({ status: 0, stderr: "", stdout: JSON.stringify({ ok: true, result }) });
+  const fail = (code: string) => ({ status: 1, stderr: "", stdout: JSON.stringify({ ok: false, error: { code, message: code } }) });
+  const exec = (command: string, args: string[]) => {
+    if (command === "git") return { status: 0, stdout: "/repo/.git\n", stderr: "" };
+    commands.push(command);
+    calls.push(args);
+    const flag = (name: string) => args[args.indexOf(name) + 1];
+    if (args[0] === "status") return ok({ target: { kind: "local" }, runtime: { runtimeId: "ubuntu", appVersion: "1.4.261", reachable: true,
+      degradations: [{ code: "browser_unavailable", capability: "browser.headless.v1", reason: "unconfigured" }] } });
+    if (args[0] === "tab" && args[1] === "list") return ok({ tabs: [{ browserPageId: "p", worktreeId: "worker", profileId: "default", active: false, url: state.url }] });
+    if (state.lostHost) return fail("browser_host_unavailable");
+    if (args[0] === "click" && state.beforeClickUrl) state.url = state.beforeClickUrl;
+    if (args.includes("--expect-url") && flag("--expect-url") !== state.url) return fail("browser_expected_url_mismatch");
+    if (args[0] === "snapshot") return ok({ origin: state.url, refs: {
+      e1: { role: "textbox", name: "Ask ChatGPT" }, e2: { role: "button", name: "Send" },
+      e3: { role: "button", name: "More" }, e4: { role: "menuitem", name: "Delete" }, e5: { role: "button", name: "Delete chat" },
+    } });
+    if (args[0] === "fill") {
+      if (state.failFill) return fail(state.failFill);
+      state.draft = flag("--value"); return ok({});
+    }
+    if (args[0] === "click") {
+      state.clicks++;
+      if (!state.suppressSubmit) { state.messages.push(state.draft); state.draft = ""; state.url = CHAT; }
+      return state.afterClickError ? fail(state.afterClickError) : ok({});
+    }
+    if (args[0] === "eval") {
+      const js = flag("--expression");
+      if (js.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages) });
+      if (js.includes("navigator.userAgent")) return ok({ result: JSON.stringify({ userAgent: "Macintosh Electron/45 Chromium/156", platform: "MacIntel", url: state.url }) });
+      if (js.includes("first") || js.includes("fallback")) return ok({ result: JSON.stringify({ text: "review", fallback: false }) });
+      if (js.includes("ChatGPT said")) return ok({ result: JSON.stringify({ reply: "", blocked: false }) });
+      return ok({ result: state.draft });
+    }
+    throw new Error("Unexpected browser mutation: " + args.join(" "));
+  };
+  return { state, calls, commands, exec };
+}
+const options = (f: ReturnType<typeof browser>) => ({ repoRoot: "/repo", pageId: "p", message: "review", stateDir, exec: f.exec });
+
+describe("durable review submission", () => {
+  it("persists a hash-only intent before the click and proves message acceptance", () => {
+    const f = browser();
+    const baseExec = f.exec;
+    const exec = (command: string, args: string[]) => {
+      if (args[0] === "click") {
+        const intent = JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"));
+        expect(intent).toMatchObject({ state: "attempted", beforeCount: 0, url: PROJECT });
+        expect(intent.messageHash).toMatch(/^[a-f0-9]{64}$/);
+        expect(intent).not.toHaveProperty("message");
+      }
+      return baseExec(command, args);
+    };
+    expect(reviewSend({ ...options(f), exec })).toMatchObject({ ok: true, submission: "confirmed", url: CHAT });
+    expect(f.state.clicks).toBe(1);
+    for (const call of f.calls.filter((a) => ["fill", "click", "eval", "snapshot"].includes(a[0]))) {
+      expect(call[call.indexOf("--page") + 1]).toBe("p");
+      expect(call).toContain("--expect-url");
+    }
+  });
+
+  it("reconciles a delivered send after transport loss and never clicks twice", () => {
+    const f = browser(); f.state.afterClickError = "browser_host_unavailable";
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_host_unavailable" });
+    const record = readFileSync(sendStatePaths(stateDir, "p").record, "utf8");
+    f.state.afterClickError = "";
+    const before = f.calls.length;
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: true, reconciled: true });
+    expect(readFileSync(sendStatePaths(stateDir, "p").record, "utf8")).toBe(record);
+    expect(f.calls.slice(before).every((a) => a[0] === "tab" || a[0] === "eval")).toBe(true);
+    expect(reviewSend(options(f))).toMatchObject({ ok: true, reconciled: true });
+    expect(f.state.clicks).toBe(1);
+  });
+
+  it("does not infer non-delivery or retry from an unchanged URL/draft", () => {
+    const f = browser(); f.state.suppressSubmit = true;
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(reviewSend({ ...options(f), message: "different" })).toMatchObject({ ok: false, code: "SEND_PENDING" });
+    expect(f.state.clicks).toBe(1);
+  });
+
+  it("does not accept an old identical user message as a new submission", () => {
+    const f = browser(); f.state.url = CHAT; f.state.messages = ["review"]; f.state.suppressSubmit = true;
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+
+  it("serializes page sends and leaves crash locks intact during read-only reconciliation", () => {
+    const f = browser();
+    const paths = sendStatePaths(stateDir, "p");
+    const release = acquireSendLock(paths)!;
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_LOCKED" });
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_INTENT_MISMATCH" });
+    expect(existsSync(paths.lock)).toBe(true);
+    expect(f.calls).toHaveLength(0);
+    release();
+  });
+
+  it("supports sequential disputes but refuses replaying an older submitted request", () => {
+    const f = browser();
+    expect(reviewSend(options(f))).toMatchObject({ ok: true });
+    expect(reviewSend({ ...options(f), message: "dispute" })).toMatchObject({ ok: true });
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_ALREADY_SUBMITTED" });
+    expect(f.state.clicks).toBe(2);
+  });
+
+  it("preserves an unrelated draft", () => {
+    const f = browser(); f.state.draft = "personal draft";
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "DRAFT_NOT_EMPTY" });
+    expect(f.state.draft).toBe("personal draft");
+    expect(f.state.clicks).toBe(0);
+  });
+
+  it("fails closed on corrupt durable state before touching the browser", () => {
+    const f = browser();
+    const release = acquireSendLock(sendStatePaths(stateDir, "p"))!; release();
+    writeFileSync(sendStatePaths(stateDir, "p").record, "{}");
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_STATE_UNAVAILABLE" });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("rejects a changed page/conversation during reconciliation", () => {
+    const f = browser(); expect(reviewSend(options(f))).toMatchObject({ ok: true });
+    f.state.url = CHAT.replace("review-1", "unrelated");
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(reviewReconcile({ ...options(f), message: "wrong" })).toMatchObject({ ok: false, code: "SEND_INTENT_MISMATCH" });
+    expect(f.state.clicks).toBe(1);
+  });
+});
+
+describe("URL affinity and remote-host handling", () => {
+  it("refuses a navigation between validation and Send without an unguarded fallback", () => {
+    const f = browser(); f.state.beforeClickUrl = CHAT.replace("review-1", "unrelated");
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_expected_url_mismatch" });
+    expect(f.state.clicks).toBe(0);
+  });
+
+  it("fails closed when a runtime cannot honor URL guards", () => {
+    const f = browser(); f.state.failFill = "browser_expect_url_unsupported";
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "FILL_FAILED", causeCode: "browser_expect_url_unsupported" });
+    expect(f.state.clicks).toBe(0);
+  });
+
+  it("reports a disconnected browser host without opening another page", () => {
+    const f = browser(); f.state.lostHost = true; f.state.url = CHAT;
+    expect(reviewRead(options(f))).toMatchObject({ ok: false, code: "BROWSER_HOST_UNAVAILABLE" });
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "BROWSER_HOST_UNAVAILABLE" });
+    expect(f.state.clicks).toBe(0);
+    expect(f.calls.some((a) => a[0] === "tab" && a[1] !== "list")).toBe(false);
+  });
+
+  it("guards every delete click against the originally verified URL", () => {
+    const f = browser(); f.state.url = CHAT; f.state.beforeClickUrl = CHAT.replace("review-1", "unrelated");
+    expect(reviewDelete({ ...options(f), firstMessage: "review" })).toMatchObject({ ok: false, code: "CLICK_FAILED", causeCode: "browser_expected_url_mismatch" });
+    expect(f.state.clicks).toBe(0);
+    const click = f.calls.find((a) => a[0] === "click")!;
+    expect(click[click.indexOf("--expect-url") + 1]).toBe(CHAT);
+  });
+});
+
+describe("read-only browser route diagnostics", () => {
+  it("separates Ubuntu runtime degradation from reachable Mac browser metadata", () => {
+    const f = browser();
+    expect(reviewDiagnostics(options(f))).toMatchObject({ ok: true, target: { kind: "local" },
+      runtime: { runtimeId: "ubuntu", degradations: [{ code: "browser_unavailable" }] },
+      tabs: [{ worktreeId: "worker", profileId: "default" }],
+      page: { reachable: true, browser: { platform: "MacIntel" } } });
+    expect(f.calls.every((a) => ["status", "tab", "eval"].includes(a[0]))).toBe(true);
+    expect(f.calls.some((a) => a.includes("--focus"))).toBe(false);
+    expect(existsSync(sendStatePaths(stateDir, "p").record)).toBe(false);
+    expect(f.commands.every((command) => command === (process.env.ORCA_CLI_COMMAND || "orca"))).toBe(true);
+  });
+
+  it("returns the actual pinned-page failure, not inferred headless unavailability", () => {
+    const f = browser(); f.state.lostHost = true;
+    expect(reviewDiagnostics(options(f))).toMatchObject({ ok: false, page: { reachable: false, failure: { code: "BROWSER_HOST_UNAVAILABLE" } } });
+  });
+
+  it("exposes narrowly parsed diagnostic/reconcile commands through the CLI", () => {
+    expect(parseArgs(["review-diagnostics"])).toEqual({ command: "review-diagnostics" });
+    expect(parseArgs(["review-diagnostics", "--page", "p"])).toEqual({ command: "review-diagnostics", pageId: "p" });
+    expect(parseArgs(["review-diagnostics", "--message-file", "x"])).toHaveProperty("error");
+    expect(parseArgs(["review-reconcile", "--page", "p"])).toHaveProperty("error");
+    expect(parseArgs(["review-reconcile", "--page", "p", "--message-file", "m"])).toMatchObject({ command: "review-reconcile", pageId: "p", messageFile: "m" });
+    const f = browser();
+    expect(main(["review-diagnostics", "--page", "p"], { repoRoot: "/repo", exec: f.exec })).toMatchObject({ code: 0, result: { page: { reachable: true } } });
+  });
+});
+
+describe("installed guard and skill delivery", () => {
+  it("allowlists diagnostics and reconciliation in both installed adapters", () => {
+    for (const path of ["extensions/orca.ts", "bin/orca-orchestrator-mcp.mjs"]) {
+      const source = readFileSync(join(__dirname, "..", path), "utf8");
+      expect(source).toContain('"review-diagnostics"');
+      expect(source).toContain('"review-reconcile"');
+    }
+  });
+
+  it("routes both coordinators through browser recovery without weakening acceptance", () => {
+    for (const path of ["skills/orca-flow/SKILL.md", "skills/orca-fleet/SKILL.md", "skills/orca-fleet/references/delegated-review.md"]) {
+      const source = readFileSync(join(__dirname, "..", path), "utf8");
+      expect(source).toContain("references/browser-review.md");
+      expect(source).toContain("review-reconcile");
+    }
+    const protocol = readFileSync(join(__dirname, "..", "skills/orca-flow/references/browser-review.md"), "utf8");
+    for (const rule of ["Locks do not expire on timeout", "virtualized/truncated history", "not generation completion", "does not release a shared browser slot", "live lease", "exact-head gates"]) {
+      expect(protocol).toContain(rule);
+    }
+  });
+});
+
+describe("structured submitted-user evidence", () => {
+  it("does not count nested bubble selectors or assistant text as additional user messages", () => {
+    const dom = new JSDOM('<main><div data-message-author-role="user"><div data-user-message-bubble="true"><div class="whitespace-pre-wrap">review\nhead</div></div></div><div data-message-author-role="assistant">not user</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+  });
+
+  it("supports the user-bubble layout and does not use unstructured page text as evidence", () => {
+    const dom = new JSDOM('<main>You said: old text<div data-user-message-bubble="true">request</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["request"]);
+    dom.window.document.querySelector("main")!.innerHTML = "You said: request";
+    expect(submittedUserMessages(dom.window.document)).toEqual([]);
+    dom.window.close();
+  });
+});
