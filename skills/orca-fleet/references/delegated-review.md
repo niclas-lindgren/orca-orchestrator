@@ -10,6 +10,10 @@ Follow [worker continuation and wait ownership](../../orca-flow/references/worke
 
 The coordinator alone owns: the lease (`claim`, `renew`, `adopt`, `release`), protected-domain authority (`auth-check`, `founder-resume`), CI, `verify-head`, the merge, unbinding and cleanup, and the decision to accept a verdict. A worker's report is a claim, not approval. Delegation moves the review *iterations*, never the *decision*.
 
+## Cross-worktree page discovery
+
+Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.
+
 ## Preconditions
 
 1. The worker is a Pi worker started by the coordinator, with the installed `orca_guard` adapter loaded. After implementation, the worker sends a nonterminal status message with its PR, pushed head and gate evidence without ending the dispatch; reserve `worker_done` for the final handoff. Before the round-0 probe or any review round, the coordinator validates the existing fleet handoff checks and performs serialized-pipeline steps 1 and 2: ensure the PR is open, non-draft and current, renew the lease and repeat plan authority. Only after these succeed does the coordinator explicitly authorize entry into delegated review for the exact issue, PR, dispatch and current head. A browser-slot grant or implementation-complete message is **not review authorization**. A new head requires renewed coordinator authorization before its review round; the worker never runs the authority checks itself.

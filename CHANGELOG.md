@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.12 - 2026-12-08
+
+- Discover review tabs with `orca tab list --worktree all` instead of the caller-worktree default. Coordinators can now find an exact worker-owned page during review send/read/wait and guarded deletion; page-id, configured-project and first-message checks remain unchanged. Review-tab creation stays anchored to the main checkout.
+- Pin composer fills, send clicks and destructive chat-deletion clicks to `--page` explicitly, so discovering a page in another worktree cannot redirect an action to the caller's active tab. Document global discovery versus ownership in flow/fleet review guidance; global visibility never permits unrelated-chat reuse or bulk cleanup.
+- Add regressions for worker-only tabs, decoy/missing pages, wrong-project refusal, pinned send/delete actions and cross-worktree discovery guidance.
+
 ## 0.4.11 - 2026-12-08
 
 - Add a shared worker continuation protocol to flow, fleet, recovery, harness migration and model-control guidance, and embed the canonical protocol in generated self-contained Task specs. An existing designated `TASK.md`, when present and safe to use, preserves assignment, progress, exact-head/dirty-state test evidence, pending questions, resources held and explicit next-action ownership. Missing, unrelated or unwritable files fall back to native handoffs; no task file is created automatically.

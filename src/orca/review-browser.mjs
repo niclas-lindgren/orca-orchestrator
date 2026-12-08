@@ -22,8 +22,8 @@ const defaultSleep = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
-// Orca scopes browser tabs to the worktree it runs in, so review tabs must be created and used from
-// the main checkout, never from an issue worktree.
+// Keep review-tab creation anchored to the main checkout. Existing worker-owned tabs are discovered
+// across worktrees and every page action is pinned to the supplied browserPageId.
 function mainCheckout(exec, cwd) {
   const r = exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd);
   const common = r.status === 0 ? r.stdout.trim() : "";
@@ -71,7 +71,7 @@ export function conversationId(url) {
 }
 
 function activeTab(exec, cwd, pageId) {
-  const tabs = orca(exec, cwd, ["tab", "list"]);
+  const tabs = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
   if (tabs.error) return refuse("TAB_LIST_FAILED", tabs.error);
   const tab = (tabs.value.tabs ?? []).find((t) => t.browserPageId === pageId);
   if (!tab) return refuse("PAGE_NOT_FOUND", pageId);
@@ -185,7 +185,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message }) {
   if (!before.ok) return before;
   const composer = findRef(before.refs, "textbox", composerNames());
   if (!composer) return refuse("COMPOSER_MISSING", before.origin);
-  const filled = orca(exec, repoRoot, ["fill", "--element", composer, "--value", message]);
+  const filled = orca(exec, repoRoot, ["fill", "--page", pageId, "--element", composer, "--value", message]);
   if (filled.error) return refuse("FILL_FAILED", filled.error);
   const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS);
   if (!draft.ok) return draft;
@@ -196,7 +196,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message }) {
   if (!send) return refuse("SEND_MISSING", after.origin);
   focused = focus(exec, repoRoot, pageId);
   if (!focused.ok) return focused;
-  const clicked = orca(exec, repoRoot, ["click", "--element", send]);
+  const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--element", send]);
   if (clicked.error) return refuse("CLICK_FAILED", clicked.error);
   const sent = activeTab(exec, repoRoot, pageId);
   if (!sent.ok) return sent;
@@ -337,7 +337,7 @@ export function reviewDelete({
     if (!f.ok) return f;
     // Every destructive click stays bound to the conversation whose first message was verified.
     if (conversationId(f.url) !== deletedConversationId) return refuse("CONVERSATION_CHANGED", f.url);
-    const clicked = orca(exec, repoRoot, ["click", "--element", ref]);
+    const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--element", ref]);
     return clicked.error ? refuse("CLICK_FAILED", clicked.error) : { ok: true };
   };
   for (const [role, name, resolve] of [

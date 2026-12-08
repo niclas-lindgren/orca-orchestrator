@@ -26,6 +26,7 @@ type State = {
   sentUrl: string;
   blocked: boolean;
   inflateBlankLines?: boolean;
+  workerScoped?: boolean;
 };
 
 function fakeOrca(over: Partial<State> = {}) {
@@ -55,9 +56,19 @@ function fakeOrca(over: Partial<State> = {}) {
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
+    if (["fill", "click", "snapshot", "eval"].includes(cmd)) {
+      expect(a[a.indexOf("--page") + 1]).toBe(PAGE);
+      expect(a).toContain("--page");
+    }
     if (cmd === "tab" && sub === "list")
       return ok({
-        tabs: [{ browserPageId: PAGE, url: state.url, active: state.active }],
+        tabs: [
+          // A coordinator-owned tab is not a substitute for the pinned worker page.
+          { browserPageId: "coordinator-page", url: CHAT, active: true },
+          ...(!state.workerScoped || a[a.indexOf("--worktree") + 1] === "all"
+            ? [{ browserPageId: PAGE, url: state.url, active: state.active }]
+            : []),
+        ],
       });
     if (cmd === "snapshot")
       return ok({
@@ -161,6 +172,35 @@ describe("orca review browser", () => {
     });
     expect(r).toMatchObject({ ok: true, url: CHAT });
     expect(f.calls.some((c) => c.startsWith("click"))).toBe(true);
+  });
+
+  it("discovers a worker-owned page across worktrees and pins fill/send to that exact page", () => {
+    const f = fakeOrca({ workerScoped: true });
+    expect(reviewSend({ repoRoot: "/repo", exec: f.exec, pageId: PAGE, message: "review" })).toMatchObject({ ok: true, pageId: PAGE, url: CHAT });
+    const lists = f.calls.filter((c) => c.startsWith("tab list"));
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.every((c) => c === "tab list --worktree all")).toBe(true);
+    expect(f.calls.some((c) => c.startsWith(`fill --page ${PAGE} `))).toBe(true);
+    expect(f.calls.some((c) => c.startsWith(`click --page ${PAGE} `))).toBe(true);
+  });
+
+  it("reads a worker-owned review page without selecting a coordinator tab", () => {
+    const f = fakeOrca({ workerScoped: true, url: CHAT, replies: ["Review text"] });
+    expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: true, pageId: PAGE, text: "Review text" });
+    expect(f.calls[0]).toBe("tab list --worktree all");
+    expect(f.calls.some((c) => c.startsWith("tab switch"))).toBe(false);
+  });
+
+  it("still refuses a worker page outside the configured project", () => {
+    const f = fakeOrca({ workerScoped: true, url: "https://chatgpt.com/c/unrelated" });
+    expect(reviewSend({ repoRoot: "/repo", exec: f.exec, pageId: PAGE, message: "review" })).toMatchObject({ ok: false, code: "WRONG_PROJECT" });
+    expect(f.calls.some((c) => /^(fill|click) /.test(c))).toBe(false);
+  });
+
+  it("refuses a missing pinned page even when another review tab is available", () => {
+    const f = fakeOrca({ workerScoped: true, url: CHAT });
+    expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: "missing" })).toMatchObject({ ok: false, code: "PAGE_NOT_FOUND" });
+    expect(f.calls.some((c) => c.startsWith("eval"))).toBe(false);
   });
 
   it("review-send accepts multi-paragraph messages that the composer renders with extra blank lines", () => {

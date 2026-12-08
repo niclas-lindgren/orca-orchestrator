@@ -339,6 +339,17 @@ describe("orca-flow safety", () => {
     expect(flow).toMatch(/Missing adapter, unavailable Orca, missing config, or failed GitHub auth means stop before claim/i);
   });
 
+  it("discovers worker review tabs globally without broadening ownership or cleanup", () => {
+    const delegated = readFileSync(join(root, "skills", "orca-fleet", "references", "delegated-review.md"), "utf8");
+    for (const text of [flow, delegated]) {
+      expect(text).toContain("orca tab list --worktree all --json");
+      expect(text).toContain("unrelated chats");
+      expect(text).toContain("exact");
+    }
+    expect(delegated).toContain("Pin every page action with `--page PAGE_ID`");
+    expect(delegated).toContain("Do not bulk-close discovered tabs");
+  });
+
   it("proves browser review with review-check and does not infer it from Orca status flags", () => {
     for (const text of [flow, fleet]) {
       expect(text).toContain("GUARD orca review-check");

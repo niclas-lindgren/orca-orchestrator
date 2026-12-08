@@ -122,6 +122,8 @@ function fakeDeleteFlow({ first = "ping", onClick = () => {} } = {}) {
     const [a, b] = args;
     if (a === "tab" && b === "switch") return ok();
     if (a === "tab" && b === "list") {
+      // The retained chat lives in a worker worktree, not the caller's checkout.
+      assert.equal(args[args.indexOf("--worktree") + 1], "all");
       return ok({
         tabs: [
           { browserPageId: "p1", active: true, url: state.url },
@@ -137,7 +139,8 @@ function fakeDeleteFlow({ first = "ping", onClick = () => {} } = {}) {
       });
     }
     if (a === "click") {
-      state.clicks.push(args[2]);
+      assert.equal(args[args.indexOf("--page") + 1], "p1");
+      state.clicks.push(args[args.indexOf("--element") + 1]);
       onClick(state.clicks.length, state);
       return ok();
     }

@@ -26,7 +26,7 @@ concept of, and it **calls** Orca instead of re-implementing it.
 | Issue lease, fencing identity, lease TTL | us | No Orca equivalent. A lease names one session, one issue, one run id. |
 | Protected-domain authority and founder approval | us | Repository policy (`orca.config.json`) that Orca cannot know. |
 | Repair caps and the repair ledger | us | Review findings and their attempts are review-pipeline state. |
-| Fresh review chat identity and exact-head verification | us | Which ChatGPT chat belongs to which head. `orca tab list` stays the tab source of truth. |
+| Fresh review chat identity and exact-head verification | us | Which ChatGPT chat belongs to which head. `orca tab list --worktree all` discovers review tabs across coordinator and worker worktrees; actions stay pinned to an exact page id. |
 | Scheduling and pause | us | The dispatcher is single-shot, operator-enabled and pausable; it holds no timer. |
 The adapter launches the package's bundled guard CLI, so consumer repositories need neither an
 `orca-orchestrator` npm dependency nor `auto`/`orca` package scripts.
