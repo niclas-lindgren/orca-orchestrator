@@ -61,6 +61,14 @@ consumer checkout. The same package also loads the canonical skills below.
 | `orca-flow` | One session takes one issue from the default branch to a squash-merged PR, with a fresh-context ChatGPT review in between. |
 | `orca-fleet` | One coordinating session launches several independent issues in parallel as child worktrees, then reviews and merges them one at a time. |
 
+**Worker continuation**: flow, fleet and generated worker briefs share a
+[checkpoint-and-wait protocol](skills/orca-flow/references/worker-continuation.md).
+An existing designated `TASK.md`, when present, preserves progress, validation evidence and the
+next actor for each blocker; native messaging remains the notification path. Coordinators service
+questions and shared-resource requests before waiting for completion. Fresh sessions reconcile
+checkpoints against Git and native state; this does not repair transcripts, create task files
+automatically, detect deadlocks in the runtime, or authorize lifecycle/authority bypasses.
+
 Repository-specific behaviour (the gate command, default branch, ChatGPT project, protected domains,
 worker instructions) comes from `orca.config.json`; see [docs/configuration.md](docs/configuration.md).
 To use it in a repository, see [docs/installing.md](docs/installing.md).

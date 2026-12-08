@@ -13,6 +13,9 @@ import { AUTO_COMMAND } from "../paths.mjs";
 import { branchFor, worktreePathFor } from "../auto/worktrees.mjs";
 import { resumePreface } from "./resume.mjs";
 
+// Ship one canonical protocol in both skill delivery and self-contained native Task specs.
+const WORKER_CONTINUATION = readFileSync(new URL("../../skills/orca-flow/references/worker-continuation.md", import.meta.url), "utf8").trim();
+
 const TERMINAL_STATES = ["COMPLETE", "PARKED", "FAILED"];
 const PERMITTED_AUTHORITY = ["CLEAR", "FOUNDER_APPROVED"];
 
@@ -24,6 +27,7 @@ export function buildTaskSpec({ issue, title, branch, worktree, gate = requireSe
     ...instructions,
     "Constraints: edit only inside this worktree, never the repository root. Do not run the auto CLI's `claim`, `renew`, `release` or `founder-resume`; the coordinator alone manages the lease. Do not push, open a pull request, merge or close the issue. Do not add a model or vendor Co-Authored-By trailer. Stage files by explicit path. Leave unrelated files alone. The worktree boundary is an instruction, not a filesystem guard: do not write outside it.",
     "Ownership: you alone edit this worktree while the task runs.",
+    WORKER_CONTINUATION,
     "Before adding domain methods, search for existing equivalent implementations and reuse where contracts match; repair new complexity or duplication violations rather than weakening a quality gate.",
     `Observable acceptance: \`${gate.label}\` exits 0 in this worktree; the work is committed on ${branch} with a conventional prefix; \`git status --short\` is empty. Then send worker_done with --outcome succeeded and --files-modified listing the changed paths. If you cannot reach that state, send worker_done with --outcome failed and the failing command with its output summary.`,
   ].join("\n");

@@ -33,6 +33,10 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, repository-lo
 6. Never invent a model. Omit `--model` unless the user gave an exact `provider/id`. A vendor name is not a model. Fallback models come only from the user-approved order, listed with `orca_worker_model({ action: "available" })`.
 7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
 
+## Checkpoints and wait ownership
+
+Read [worker continuation](../orca-flow/references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in every worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. Do not wait for all workers to finish while one needs your answer or review-slot grant. Resource release still requires confirmation, never timeout. A file is recovery context, not a second scheduler.
+
 ## Mandatory preflight
 
 Before selecting or claiming issues:
@@ -135,6 +139,8 @@ provisional durable binding **before** native Orca can start the worker:
    ```
 
 `--name`, `--repo`, `--base-branch`, `--display-name`, `--comment` and `--setup` are creation flags: Orca rejects them for an existing worktree, so this start passes none of them.
+
+The durable Task spec must carry the [worker continuation protocol](../orca-flow/references/worker-continuation.md), including conditional checkpointing and native ask/yield obligations; do not rely only on this coordinator's context. Deliver it through native continuation messaging for existing Tasks whose original spec lacks it.
 
 The worker prompt must require branch `agent/issue-ISSUE`, issue acceptance tests,
 the configured gate, commits and push, and a handoff containing head SHA and

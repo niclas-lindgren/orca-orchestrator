@@ -42,6 +42,10 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, or a reposito
 6. Never invent a model. Omit `--model` unless the user gave an exact `provider/id`. A vendor name is not a model. Fallback models come only from the user-approved order, listed with `orca_worker_model({ action: "available" })`.
 7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
 
+## Checkpoints and wait ownership
+
+Read [worker continuation](references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in the worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. A file is recovery context, not lifecycle state or authority to start another worker.
+
 ## Worker harness
 
 Every worker launch and retry uses the Pi harness: pass `--agent pi` explicitly, regardless of the coordinator's harness. The harness is separate from the model/provider: add `--model provider/id` only when the user has selected a model; otherwise use Pi's configured model. Quota or provider failures do not authorize a harness switch. If Pi is unavailable, stop and report the blocker rather than falling back to Claude Code, Codex, or another harness.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.11 - 2026-12-08
+
+- Add a shared worker continuation protocol to flow, fleet, recovery, harness migration and model-control guidance, and embed the canonical protocol in generated self-contained Task specs. An existing designated `TASK.md`, when present and safe to use, preserves assignment, progress, exact-head/dirty-state test evidence, pending questions, resources held and explicit next-action ownership. Missing, unrelated or unwritable files fall back to native handoffs; no task file is created automatically.
+- Prevent procedural coordinator/worker circular waits: workers ask through native messaging and yield; coordinators service known questions and review-slot requests before waiting for completion, identify human/external blockers, and reconcile uncertain delivery instead of duplicating continuation. Checkpoint requests do not require full completion, and proven-exited workers do not have to acknowledge a handoff. Resource release still requires explicit confirmation or proven stop, never silence or timeout.
+- Require fresh sessions to reconcile checkpoints with Git, native questions and completion evidence without transplanting transcript boundaries, discarding inherited edits, reopening completed work accidentally or bypassing lifecycle, lease, authority, breaker and fresh-review gates. This is a skill/brief protocol, not runtime deadlock detection or a fix to Pi transcript restoration. Add delivery and safety-contract regressions.
+
 ## 0.4.10 - 2026-12-03
 
 - `launch-check` no longer reports `DUPLICATE_TASKS` for a Task the coordinator closed as `completed` natively (for example a superseded duplicate whose only worker had failed). Native Task status now overrides the dispatch-state heuristic when more than one Task looks unfinished; if Task status cannot be read the check stays blocked. An `unverifiable` worker still blocks as `EXISTING_WORKER`: only an explicit `liveness: exited` proves exit.

@@ -10,6 +10,8 @@ Before acting, load the execution binary's current recovery contract:
 
 Follow that contract's receipts and recovery actions if commands or states differ. This procedure does not override leases, authority, the native circuit breaker, custody/Keep open protections, or fleet concurrency limits.
 
+Read [worker continuation](worker-continuation.md) before preparing the handoff. If a designated TASK.md exists, request a current checkpoint from the active worker when possible; checkpoint availability or acknowledgment is not a precondition for handling a proven-exited worker. Reconcile the snapshot with Git and native state, and deliver the protocol to the successor through native continuation messaging. Neither a checkpoint nor its wait state authorizes a replacement.
+
 ## 1. Inspect and prepare the handoff
 
 Use `worker-list --run NATIVE_RUN --include-remote`, `worker-show --dispatch OLD_DISPATCH` and `worker-read --dispatch OLD_DISPATCH`. Confirm the owning Run, Task, dispatch, harness, execution host and exact worktree. Renew the issue lease and confirm this coordinator owns its guard binding and required authority before mutation. Missing ownership or ambiguous identity means stop.

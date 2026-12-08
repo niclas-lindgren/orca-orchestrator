@@ -2,6 +2,8 @@
 
 Use this branch for a finalized provider quota, rate-limit or availability failure in an **existing Pi worker**. For a harness change or a stopped/released worker, use [harness migration](harness-migration.md) and native Orca recovery instead.
 
+Follow [worker continuation](worker-continuation.md) for checkpoints and wait ownership. If an existing designated TASK.md can be updated, checkpoint progress before planned continuation, but do not require tools from a provider-blocked worker. A missing session boundary is a restore failure to report and reconcile through native recovery, not permission for this model-only seam to start a fresh worker or reuse another session's boundary ids.
+
 ## Ownership
 
 Load the current native Orca guide and inspect its command discovery first. If native Orca provides dispatch-addressed live Pi model control, use it. The installed `orca_worker_model` adapter fills only the missing Pi TUI selection seam; it is not a second orchestrator. Native Orca remains authoritative for Run/coordinator generation, Task, dispatch, terminal incarnation, worktree, custody and liveness. Follow its existing skills for lifecycle, messaging, escalation, retries and circuit breakers.

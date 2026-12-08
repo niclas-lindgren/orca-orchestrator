@@ -2,6 +2,8 @@
 
 Use this procedure for a lost coordinator, a dead worker, or an existing issue branch/PR. Native Orca owns lifecycle; the guard owns leases and bindings. Worktree creation, a shell terminal, dependency installation and lease adoption are **not worker readiness**. Never resume implementation in the coordinator, even when setup or launch fails. Preserve branches, commits and uncommitted changes; do not reset, clean or reinstall dependencies just to resume an agent.
 
+Read [worker continuation](worker-continuation.md) for conditional TASK.md checkpoints and wait ownership. Include its protocol in the native continuation handoff even when the retained Task spec predates it. If a designated checkpoint exists, reconcile it with Git and current native questions/completion evidence; missing or stale files do not block recovery. A session-boundary error does not authorize transplanting transcript ids or bypassing native exit/readiness checks.
+
 ## Inspect and take custody
 
 1. Load the execution binary's orchestration guide and `references/recovery-and-cleanup.md`. Read `GUARD orca resume-report --issue ISSUE`, the issue, and repository policy. Preserve the report's `specPreface` and original Run/Task/dispatch identities.
