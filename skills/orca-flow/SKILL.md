@@ -44,7 +44,7 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, or a reposito
 
 ## Checkpoints and wait ownership
 
-Read [worker continuation](references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in the worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. A file is recovery context, not lifecycle state or authority to start another worker.
+Read [worker environment](references/worker-environment.md) for coordinator discipline and the worker brief, and [worker continuation](references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in the worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. A file is recovery context, not lifecycle state or authority to start another worker.
 
 ## Worker harness
 

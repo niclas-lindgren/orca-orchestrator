@@ -53,3 +53,7 @@ At most **two** launch attempts per issue per session. After the second failure,
 ## 8. Report, do not improvise
 
 When blocked, tell the user: the issue, the dispatch ids, the guard `code`, and the one command you would run next if they approve. Do not edit the worker's code yourself as a substitute for a worker.
+
+## 6. Broken tooling is a stop, not a licence to improvise
+
+If a delegate, reviewer, browser or launch path fails, stop and report. Do not do the worker's implementation or review yourself to keep moving. See [worker environment](worker-environment.md) for coordinator discipline and the worker brief.
