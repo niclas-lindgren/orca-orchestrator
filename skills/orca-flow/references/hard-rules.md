@@ -39,12 +39,18 @@ If the agent is live and idle, brief it with `ORCA orchestration send --to dispa
 
 If a command fails with a usage or unknown-flag error, run that command's `--help` **once**, correct it **once**, and run it again. A second failure means stop and report. Do not try variations.
 
-## 6. Never invent a model
+## 6. Choose models only from the available list
 
-- Omit `--model` and `--effort` unless the user gave an exact `provider/id`. Do not add them to "fix" a failed start.
-- A vendor name such as "openai" or "anthropic" is **not a model**. Never expand it into an ID from memory. Model IDs you remember may not exist, or may be rejected for this account (for example `model_not_in_accessible_catalog`).
-- A fallback order contains only exact IDs from `orca_worker_model({ action: "available" })` that the user approved. If the user named only a vendor, list the available models for it and ask which exact IDs to use.
-- A model that a provider rejects is not a rate limit. Do not retry another guessed model; stop and report the provider's error.
+The coordinator selects the worker model. Selection is allowed; guessing is not.
+
+- Get the list with `orca_worker_model({ action: "available" })` (optionally `provider`). Pass `--model provider/id` using an **exact ID from that list**, or omit `--model` to use Pi's configured model.
+- Pick for the task, not by habit: for implementation and repair use a strong coding model (prefer the coordinator's own model family, or a recent flagship such as `claude-bridge/claude-sonnet-5-5` or `openai/gpt-5.5` when listed); for read-only review/research a cheaper model is fine. Avoid models the list or Pi marks as compat-limited, preview, `nano`/`mini`/`flash`, or unfamiliar vendors for code that changes behavior, unless the user asked for them.
+- Check the model Pi would use by default before launching (`worker-show`/`worker-read` after start, or the Pi footer). If it is a weak or unfamiliar default, relaunch is unnecessary: switch with `orca_worker_model` (settled worker, exact ID) or pass `--model` on the next start.
+- A user-named model or order overrides your choice. A user who names only a vendor ("openai") gets a choice from that vendor's available IDs, with the pick stated in your report.
+- A vendor name is not a model. Never build an ID from memory: IDs you remember may not exist or may be rejected for this account (for example `model_not_in_accessible_catalog`).
+- Record the chosen model and why in the run notes and the final report.
+- A model that a provider rejects is not a rate limit. Do not cycle through guesses; pick one different exact ID from the list at most once, then stop and report the provider's error.
+- Fallback on quota/rate-limit still follows [model control](model-control.md): the user-approved order if there is one, otherwise the next best exact ID from the list chosen by the same rule, one step at a time, never repeating a model that just failed.
 
 ## 7. Bounded attempts
 

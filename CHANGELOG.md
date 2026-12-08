@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.14 - 2026-12-08
+
+- Let the coordinator select the worker model: replace "never invent a model / omit `--model`" with hard rule 6, "choose models only from the available list". Selection must use an exact `provider/id` from `orca_worker_model({ action: "available" })` (or omit `--model`); user-named models still override; vendor names are never expanded from memory; the pick and reason are recorded; a rejected model is retried at most once with a different listed ID. Guidance covers picking strong coding models for implementation and avoiding weak/compat-limited defaults. Update flow, fleet, model-control and the skill tests.
+
 ## 0.4.13 - 2026-12-08
 
 - Add `worker-environment` guidance for coordinators and workers (stop on broken tooling instead of substituting, no hand-started unbound workers, cap concurrency to host memory, serialise gates, merge-order by blast radius, environment blockers are not product results) plus a worker-brief checklist. Add hard rule 6. Link from flow and fleet skills. Repositories keep their own bootstrap and lock scripts.

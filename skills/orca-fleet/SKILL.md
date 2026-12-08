@@ -30,7 +30,7 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, repository-lo
 3. One issue is one worktree, one Task and one live worker. Never create a second Task for an issue. Never start a worker where an agent may be running. Two issues never share a worktree.
 4. A failed or timed-out start is **not** a dead agent: it can leave a healthy agent idle at its prompt. Run `worker-show`, `worker-read`, then `launch-check` before any new start.
 5. Never guess flags. After a usage error run `--help` once and correct once; a second failure means stop and report.
-6. Never invent a model. Omit `--model` unless the user gave an exact `provider/id`. A vendor name is not a model. Fallback models come only from the user-approved order, listed with `orca_worker_model({ action: "available" })`.
+6. Choose models only from the available list. You may select the worker model: pass an exact `provider/id` from `orca_worker_model({ action: "available" })`, or omit `--model` to use Pi's default. A vendor name is not a model; never build an ID from memory. See [hard-rules](../orca-flow/references/hard-rules.md) section 6.
 7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
 
 ## Checkpoints and wait ownership

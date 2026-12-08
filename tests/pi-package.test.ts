@@ -61,7 +61,7 @@ describe("Pi package", () => {
     const reference = readFileSync(join(root, "skills/orca-flow/references/model-control.md"), "utf8");
     expect(flow).toContain("references/model-control.md");
     expect(reference).toContain("If native Orca provides dispatch-addressed live Pi model control, use it.");
-    expect(reference).toContain("There is no default provider order.");
+    expect(reference).toContain("There is no default provider order");
     expect(reference).toContain("does not sandbox mutually untrusted processes");
     expect(reference).toContain("never starts/stops/retries workers");
   });

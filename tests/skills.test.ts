@@ -39,7 +39,7 @@ describe("native Orca boundary", () => {
     expect(flow).toMatch(/Every worker launch and retry uses the Pi harness/);
     expect(flow).toMatch(/Pi is unavailable.*stop and report/);
     expect(flow).toMatch(/Quota or provider failures.*do not authorize a harness switch/);
-    expect(flow).toMatch(/--model.*only when the user/);
+    expect(flow).toMatch(/--model.*exact ID from/);
     expect(fleet).toContain("../orca-flow/SKILL.md#worker-harness");
     for (const text of [flow, fleet]) {
       expect(text).toContain("--agent pi");
@@ -109,7 +109,7 @@ describe("hard rules for weaker coordinator models", () => {
       for (const rule of [
         "Never use `orca agent launch`", "run `GUARD orca launch-check --issue ISSUE`", "`BLOCK` means stop and report",
         "One issue is one worktree, one Task and one live worker", "Two issues never share a worktree",
-        "A failed or timed-out start is **not** a dead agent", "Never guess flags", "Never invent a model",
+        "A failed or timed-out start is **not** a dead agent", "Never guess flags", "Choose models only from the available list",
         "A vendor name is not a model", "orca_worker_model({ action: \"available\" })", "At most two launch attempts",
       ]) expect(text).toContain(rule);
     }
