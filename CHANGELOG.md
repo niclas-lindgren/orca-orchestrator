@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.13 - 2026-12-08
+
 - Add `worker-environment` guidance for coordinators and workers (stop on broken tooling instead of substituting, no hand-started unbound workers, cap concurrency to host memory, serialise gates, merge-order by blast radius, environment blockers are not product results) plus a worker-brief checklist. Add hard rule 6. Link from flow and fleet skills. Repositories keep their own bootstrap and lock scripts.
 
 ## 0.4.12 - 2026-12-08
