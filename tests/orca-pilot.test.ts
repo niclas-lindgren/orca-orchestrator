@@ -138,3 +138,39 @@ describe("backfilling runs claimed before automatic registration", () => {
     } finally { db.close(); }
   });
 });
+
+describe("backfill with a run id shared by several issues", () => {
+  let root: string; let state: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), "orca-shared-")); state = join(root, ".state"); setActiveConfig(normalizeConfig({ repo, stateDir: ".state" }, { repoRoot: root })); mkdirSync(state, { recursive: true }); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("skips shared ids instead of failing the whole backfill, still registers unique ones, and names real failures", () => {
+    const db = openState(join(state, "state.db"));
+    try {
+      claimIssue(db, { issue: 1, owner: "o", runId: "fleet-run", now: 1 });
+      claimIssue(db, { issue: 2, owner: "o", runId: "fleet-run", now: 1 });
+      claimIssue(db, { issue: 3, owner: "o", runId: "unique-3", now: 1 });
+      const r = registerExistingRuns({ repoRoot: root, stateDb: db });
+      expect(r).toMatchObject({ ok: true, added: [{ issue: 3, runId: "unique-3" }] });
+      expect(r.skipped.map((s: { issue: number }) => s.issue)).toEqual([1, 2]);
+      expect(r.skipped[0].reason).toMatch(/shared by several issues/);
+      expect(pilotReport({ repoRoot: root, stateDir: state, stateDb: db }).items.find((i: { id: string }) => i.id === "run-registration")).toMatchObject({ status: "done", detail: expect.stringContaining("2 with a run id shared by several issues") });
+      const failing = registerExistingRuns({ repoRoot: root, stateDb: { prepare: () => { throw new Error("no such table: runs"); } } as never });
+      expect(failing).toMatchObject({ ok: false, code: "REGISTER_FAILED", reason: "no such table: runs" });
+    } finally { db.close(); }
+  });
+
+  it("leaves nothing half-registered when a later insert fails", () => {
+    const db = openState(join(state, "state.db"));
+    try {
+      claimIssue(db, { issue: 1, owner: "o", runId: "ok-1", now: 1 });
+      claimIssue(db, { issue: 2, owner: "o", runId: "ok-2", now: 1 });
+      const real = openLearningDb(root);
+      let n = 0;
+      const flaky = () => ({ prepare: (sql: string) => { const st = real.prepare(sql); return sql.startsWith("INSERT") ? { run: (...a: unknown[]) => { if (++n === 2) throw new Error("disk full"); return st.run(...a); } } : st; }, exec: (s: string) => real.exec(s), close: () => real.close() });
+      expect(registerExistingRuns({ repoRoot: root, stateDb: db, openLearning: flaky as never })).toMatchObject({ ok: false, reason: "disk full" });
+      const check = openLearningDb(root);
+      try { expect(check.prepare("SELECT COUNT(*) AS n FROM learning_runs").get()).toEqual({ n: 0 }); } finally { check.close(); }
+    } finally { db.close(); }
+  });
+});

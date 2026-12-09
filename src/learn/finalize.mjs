@@ -86,8 +86,8 @@ export function finalizeRuns({ repoRoot, stateDb, issue, exec = defaultExec, cap
       const receipt = capture(input, { repoRoot });
       runs.push({ ...base, status: receipt.ok ? (receipt.code === "RETROSPECTIVE_RECORDED" ? "FINALIZED" : "PENDING") : "CAPTURE_INCOMPLETE", outcome: input.outcome, code: receipt.code ?? null, captureComplete: receipt.captureComplete === true, retryFile: receipt.retryFile ?? null, verification: receipt.verification?.source ?? null });
     }
-  } catch {
-    return { ok: false, code: "FINALIZE_FAILED", captureComplete: false, retainEvidence: true, runs };
+  } catch (error) {
+    return { ok: false, code: "FINALIZE_FAILED", reason: String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 200), captureComplete: false, retainEvidence: true, runs };
   } finally {
     try { learning.close(); } catch { /* best-effort */ }
   }
@@ -116,13 +116,24 @@ export function registerExistingRuns({ repoRoot, stateDb, openLearning = openLea
     const added = [];
     const skipped = [];
     const insert = learning.prepare("INSERT INTO learning_runs(repo,run_id,issue,package_version,workflow,review_mode) VALUES(?,?,?,?,?,?)");
+    // A run id shared by several issues (older fleets reused the fleet-wide id) cannot identify one issue-run:
+    // registering any of them would be a guess, so every holder of a shared id is skipped.
+    const holders = new Map();
+    for (const r of runs) holders.set(r.run_id, (holders.get(r.run_id) ?? 0) + 1);
+    learning.exec("BEGIN IMMEDIATE");
     for (const r of runs) {
       if (registered.has(r.run_id)) continue;
+      if (holders.get(r.run_id) > 1) { skipped.push({ issue: r.issue, reason: "run id is shared by several issues, so it cannot identify one issue-run" }); continue; }
       if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(r.run_id)) { skipped.push({ issue: r.issue, reason: "run id is not a valid stable id" }); continue; }
       insert.run(repo, r.run_id, r.issue, "unknown", "unknown", "unknown");
       added.push({ issue: r.issue, runId: r.run_id });
     }
+    learning.exec("COMMIT");
     return { ok: true, authorizes: false, added, skipped, alreadyRegistered: registered.size,
       note: "Backfilled from the guard run table with package version unknown. Only each issue's current run is known; earlier runs and receipts that were never recorded cannot be recovered. Run finalize-learning next to capture verified outcomes." };
-  } catch { return { ok: false, code: "REGISTER_FAILED" }; } finally { try { learning.close(); } catch { /* best effort */ } }
+  } catch (error) {
+    try { learning.exec("ROLLBACK"); } catch { /* no open transaction */ }
+    // Name the failure (sanitized, bounded) so an operator is not left with an opaque code.
+    return { ok: false, code: "REGISTER_FAILED", reason: String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 200) };
+  } finally { try { learning.close(); } catch { /* best effort */ } }
 }

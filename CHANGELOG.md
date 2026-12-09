@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.16 - 2026-12-09
+
+- Fix `orca register-existing-runs` failing with an opaque `REGISTER_FAILED` on a real repository. A run id shared by several issues (older fleets reused the fleet-wide id) violated the learning store's primary key and aborted the whole backfill. Shared ids are now skipped with a stated reason and reported by the pilot report as unregisterable, unique runs still register, the backfill is one transaction (nothing is left half-registered), and any real failure now carries a sanitized `reason`. `finalize-learning` failures also carry a reason.
+
 ## 0.5.15 - 2026-12-09
 
 - Fix the pilot report's blind spot reported from a real repository: guard runs claimed before automatic registration existed (or through another path) were invisible, so `run-registration` read 0 while the lease store held real runs. The report now shows how many guard runs exist and how many are unregistered, and shows the installed package version. Add `orca register-existing-runs` to backfill those runs from the lease store with package version `unknown` (nothing else is invented), after which `orca finalize-learning` can capture their verified merged or failed outcomes. Clarify that verify receipts are written only by a successful `orca verify-head` on 0.5.12 or later; a failed, timed-out or out-of-memory gate records nothing and earlier runs cannot be backfilled.

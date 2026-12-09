@@ -28,11 +28,15 @@ export function pilotReport({ repoRoot, stateDir, stateDb, now = Date.now() }) {
     const registered = q("SELECT COUNT(*) AS n FROM learning_runs WHERE repo = ?")?.n ?? 0;
     const observed = q("SELECT COUNT(*) AS n FROM learning_runs r JOIN observations o ON o.repo = r.repo AND o.run_id = r.run_id AND o.issue = r.issue WHERE r.repo = ?")?.n ?? 0;
     const coverage = registered ? observed / registered : null;
-    const guardRuns = safe(() => stateDb.prepare("SELECT run_id FROM runs WHERE run_id IS NOT NULL").all().map((r) => r.run_id), []);
+    const guardRunRows = safe(() => stateDb.prepare("SELECT run_id FROM runs WHERE run_id IS NOT NULL").all().map((r) => r.run_id), []);
     const known = new Set(safe(() => learning.prepare("SELECT run_id FROM learning_runs WHERE repo = ?").all(repo).map((r) => r.run_id), []));
-    const unregistered = guardRuns.filter((id) => !known.has(id)).length;
+    const holders = new Map();
+    for (const id of guardRunRows) holders.set(id, (holders.get(id) ?? 0) + 1);
+    // A run id shared by several issues cannot identify one issue-run; it is reported, never registered by guess.
+    const ambiguous = guardRunRows.filter((id) => holders.get(id) > 1 && !known.has(id)).length;
+    const unregistered = guardRunRows.filter((id) => !known.has(id) && holders.get(id) === 1).length;
     items.push(item("run-registration", "Issue-runs are registered at claim", registered > 0 && unregistered === 0 ? "done" : registered > 0 ? "partial" : "missing",
-      `${registered} registered; ${guardRuns.length} guard run(s) in the lease store, ${unregistered} not registered (claimed before this package version registered runs, or through another path)`,
+      `${registered} registered; ${guardRunRows.length} guard run(s) in the lease store, ${unregistered} not registered (claimed before this package version registered runs, or through another path)${ambiguous ? `, ${ambiguous} with a run id shared by several issues that cannot be registered` : ""}`,
       unregistered ? "Run `GUARD orca register-existing-runs` to backfill them with an unknown package version, then `GUARD orca finalize-learning`. New claims register automatically." : "Claim an issue through the installed CLI or adapter (`auto claim`, or `orca fleet-start`); nothing else is needed."));
     const coverageMet = observed >= PILOT_TERMINAL_RUNS && coverage >= PILOT_COVERAGE;
     items.push(item("terminal-coverage", `At least ${PILOT_TERMINAL_RUNS} terminal runs with >=${PILOT_COVERAGE * 100}% observation coverage`,
