@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.14 - 2026-12-09
+
+- Add read-only `orca pilot-report` (Pi and Claude adapters) and the `orca-pilot` skill so an operator no longer has to remember the evidence-gathering checklist. The report reads durable state only and lists ten evidence items (run registration, terminal coverage against at least 20 runs at 95%, usage, experiment, hypothesis cycle, admission, recovery, resource custody, delivery receipts, fleet control) as done, partial or missing, each with its exact next step; `pilotSuccessClaimable` is true only when the terminal-coverage bar is met. It never creates a learning database, starts anything or authorizes anything. The skill performs only safe read-only steps itself, guides real delivery work without fabricating runs, and stops for the operator on budgets, human decisions and usage receipts.
+- `orca admission` now appends a bounded record of each successful real measurement (`admission-log.jsonl`), used only as pilot evidence and never to decide anything; unmeasurable hosts are not recorded.
+
 ## 0.5.13 - 2026-12-09
 
 - Add `orca supervise-unit --issue N --owner O --run R [--every-min M --ttl-min T]` (#25): renders, never installs, a reviewable systemd user service and timer for one `orca supervise` wake. Inputs are validated against directive injection and unsafe paths; the interval must stay inside the lease TTL. The native event subscription, blocker notifications, an explicit host/session registry and live crash/restart/long-wait proof for #25 still need a real Orca host.

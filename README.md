@@ -39,6 +39,8 @@ output. Retractions stay out of recurrence proposals; measured metrics retain th
 It never runs agents, changes gates, creates issues or PRs, or updates its own code. These are
 observational signals, not proof of improvement. See [docs/learning.md](docs/learning.md).
 
+**Pilot evidence** (`orca-pilot`, `orca pilot-report`): a skill and a read-only report tell an operator exactly which evidence a real-repository pilot has collected (registered and terminal-observed runs with coverage against the 20-run / 95% bar, usage, experiments, hypotheses, admission measurements, recovery, grants, receipts, fleet control) and the next step for each gap. It guides and observes only: it starts no delivery, spends nothing and approves nothing, and stops for the operator on budgets and human decisions.
+
 **Improvement proposer** (`orca-improve`): a separate Pi skill turns a recurring, aggregate-only
 learning packet into a narrowly scoped candidate and draft PR in the shared package. It never
 self-approves, auto-merges, or weakens the independent evaluation gate. See

@@ -36,6 +36,7 @@ import { finalizeRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
+import { pilotReport } from "./pilot-report.mjs";
 import { renderSuperviseUnit } from "./supervise-unit.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
@@ -47,7 +48,7 @@ import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, r
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (["tick", "status", "review-open", "review-check"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
+  if (["tick", "status", "review-open", "review-check", "pilot-report"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) {
     const key = rest[i];
@@ -265,6 +266,15 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "fleet-control") {
     const receipt = control({ stateDir: defaultStateDir(repoRoot), action: parsed.action, expectRevision: parsed.expectRevision, by: parsed.by, reason: parsed.reason ?? null, now: now() });
     return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
+  }
+  if (command === "pilot-report") {
+    const stateDir = defaultStateDir(repoRoot);
+    const db = openState(resolve(stateDir, "state.db"));
+    try {
+      return { code: 0, result: pilotReport({ repoRoot, stateDir, stateDb: db, now: now() }) };
+    } finally {
+      db.close();
+    }
   }
   if (command === "supervise-unit") {
     const rendered = renderSuperviseUnit({ ...parsed, repoRoot, cli: process.argv[1] ?? "bin/orca-orchestrator.mjs" });

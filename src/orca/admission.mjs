@@ -3,7 +3,7 @@
 // cannot be measured) and says why. It never kills, stops, throttles or reschedules
 // anything and never replaces the concurrency caps or the shared resource grants; it
 // is one more reason to wait. Linux only: another platform is REFUSE, not a guess.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { cpus, platform } from "node:os";
 import { join } from "node:path";
 import { listResources } from "../auto/resources.mjs";
@@ -81,6 +81,18 @@ function writeQueue(stateDir, value) {
   } catch { /* wait-time bookkeeping must never block or fail a decision */ }
 }
 
+export const admissionLogFile = (stateDir) => join(stateDir, "admission-log.jsonl");
+// Bounded durable record that a real measurement happened (evidence for the pilot report); never read to decide anything.
+function logMeasurement(stateDir, entry) {
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    const file = admissionLogFile(stateDir);
+    appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    const text = readFileSync(file, "utf8");
+    if (text.length > 64_000) writeFileSync(file, `${text.trim().split("\n").slice(-200).join("\n")}\n`);
+  } catch { /* evidence only */ }
+}
+
 /** Measure, decide, and keep the first-queued time so wait time is reportable. Starts and stops nothing. */
 export function admit({ stateDir, db, kind, issue = null, limits = DEFAULT_LIMITS, host = readHost(), now = Date.now() }) {
   const key = `${kind}:${issue ?? "any"}`;
@@ -92,5 +104,6 @@ export function admit({ stateDir, db, kind, issue = null, limits = DEFAULT_LIMIT
     const { [key]: _gone, ...rest } = queue;
     writeQueue(stateDir, rest);
   }
+  if (host?.ok) logMeasurement(stateDir, { at: now, kind, decision: verdict.decision, availableMb: host.availableMb, totalMb: host.totalMb, loadPerCpu: host.loadPerCpu });
   return { ok: true, authorizes: false, issue, ...verdict };
 }
