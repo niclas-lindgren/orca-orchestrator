@@ -115,3 +115,35 @@ export function control({ stateDir, action, expectRevision, by, reason = null, n
 const effectOf = (action) => action === "pause"
   ? "New claims and dispatch refuse. No running worker was stopped, nothing was deleted or merged; existing leases and workers continue."
   : "New claims and dispatch may proceed. Nothing was started, retried or resumed automatically.";
+
+/**
+ * Explicit, plan-bound start of a wave: re-runs preflight, refuses a stale plan, a pause, an unready wave or a
+ * constrained host, then claims each issue lease under `owner` with run id `<prefix>-<issue>`. All-or-nothing:
+ * a refused claim releases only the claims this call made. It launches NO worker; native Orca does that,
+ * through the normal claim-bound launch checks. Claiming is not authority to merge or to skip any gate.
+ */
+export function startWave({ repoRoot, stateDir, issues, expectPlanId, owner, runPrefix, db, exec, now = Date.now(), admitFn, claim, release }) {
+  if (!expectPlanId) return { ok: false, code: "INVALID_ARGS", error: "--plan-id from a fleet-preflight is required" };
+  if (!owner || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(runPrefix ?? "")) return { ok: false, code: "INVALID_ARGS", error: "--owner and a lowercase --run-prefix are required" };
+  if (readControl(stateDir).paused) return { ok: false, code: "PAUSED", error: "new dispatch is paused" };
+  const plan = preflight({ repoRoot, stateDir, issues, db, exec, now, expectPlanId });
+  if (!plan.ok) return plan;
+  if (plan.stale) return { ok: false, code: "STALE_PLAN", error: "the wave changed since the preflight the operator saw; re-run fleet-preflight and review it", planId: plan.planId };
+  if (!plan.ready) return { ok: false, code: "NOT_READY", waveProblems: plan.waveProblems, wave: plan.wave.filter((w) => !w.eligible).map(({ issue, problems }) => ({ issue, problems })) };
+  const admission = admitFn({ kind: "worker" });
+  if (admission.decision !== "ADMIT") return { ok: false, code: "HOST_CONSTRAINED", admission: { decision: admission.decision, reasons: admission.reasons } };
+  const claimed = [];
+  for (const issue of plan.wave.map((w) => w.issue)) {
+    const runId = `${runPrefix}-${issue}`;
+    const r = claim({ issue, owner, runId });
+    if (!r.ok) {
+      for (const c of claimed) release(c);
+      return { ok: false, code: "CLAIM_REFUSED", issue, refusal: r.code ?? "UNKNOWN", releasedEarlierClaims: claimed.map((c) => c.issue) };
+    }
+    claimed.push({ issue, owner, runId });
+  }
+  return {
+    ok: true, authorizes: false, planId: plan.planId, claimed,
+    next: "Launch one native Orca worker per claimed issue through the normal launch-check and worker-start flow, then bind each dispatch. No worker was started and no gate was waived.",
+  };
+}

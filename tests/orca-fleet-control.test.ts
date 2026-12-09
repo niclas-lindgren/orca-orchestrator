@@ -107,3 +107,95 @@ describe("fleet control", () => {
     expect(parseArgs(["fleet-control", "--action", "pause", "--expect-revision", "3", "--by", "op"])).toMatchObject({ action: "pause", expectRevision: 3 });
   });
 });
+
+import { main as orcaMain } from "../src/orca/cli.mjs";
+import { normalizeConfig as nc, setActiveConfig as sac } from "../src/config.mjs";
+import { getRun as gr, openState as os } from "../src/auto/state.mjs";
+
+describe("plan-bound wave start", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "orca-wave-"));
+    sac(nc({ repo: "o/r", stateDir: ".state" }, { repoRoot: root }));
+    const git = (...a: string[]) => spawnSync("git", a, { cwd: root, encoding: "utf8" });
+    git("init", "-q", "-b", "main"); git("config", "user.email", "t@e.x"); git("config", "user.name", "t");
+    writeFileSync(join(root, "a"), "a"); git("add", "a"); git("commit", "-qm", "i");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const exec = ((command: string, args: string[], cwd: string) => {
+    const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
+    if (command === "gh" && args[0] === "issue") { const n = Number(args[2]); return n === 9 ? out({ number: n, title: "t", state: "OPEN", labels: [], body: "Blocked by #77" }) : n === 77 ? out({ state: "OPEN" }) : out({ number: n, title: `t${n}`, state: "OPEN", labels: [], body: "" }); }
+    if (command === "gh") return out([]);
+    if (command === "orca" && args[1] === "worker-list") return out({ result: { workers: [] } });
+    if (command === "orca") return { status: 1, stdout: "", stderr: "n/a" };
+    return spawnSync(command, args, { cwd, encoding: "utf8" });
+  }) as never;
+  const state = () => join(root, ".state");
+  const roomy = () => ({ ok: true, totalMb: 7168, availableMb: 5000, cpus: 4, load1: 0.1, loadPerCpu: 0.03, swapUsedFraction: 0 });
+  const pf = (list: string) => orcaMain(["fleet-preflight", "--issues", list], { repoRoot: root, exec }).result.planId;
+  const start = (list: string, planId: string, extra: string[] = []) => orcaMain(["fleet-start", "--issues", list, "--plan-id", planId, "--owner", "op", "--run-prefix", "wave1", ...extra], { repoRoot: root, exec, readHostFn: roomy });
+
+  it("claims every issue under a plan-bound identity, starts no worker, and registers learning runs", () => {
+    const id = pf("1,2");
+    const r = start("1,2", id);
+    expect(r.result).toMatchObject({ ok: true, authorizes: false, claimed: [{ issue: 1, runId: "wave1-1" }, { issue: 2, runId: "wave1-2" }] });
+    const db = os(join(state(), "state.db"));
+    try { expect(gr(db, 1)).toMatchObject({ owner: "op", run_id: "wave1-1" }); } finally { db.close(); }
+    expect(existsSync(join(state(), "learning.db"))).toBe(true);
+  });
+
+  it("refuses a stale plan, a missing plan id, a pause, an unready wave and bad identity without claiming anything", () => {
+    const id = pf("1,2");
+    expect(start("1,2", "0000000000000000").result).toMatchObject({ code: "STALE_PLAN" });
+    expect(start("1,2", "").code).toBe(2);
+    expect(orcaMain(["fleet-start", "--issues", "1,2", "--plan-id", id, "--owner", "op", "--run-prefix", "Bad Prefix"], { repoRoot: root, exec, readHostFn: roomy }).code).toBe(2);
+    const unready = pf("9");
+    expect(start("9", unready).result).toMatchObject({ code: "NOT_READY" });
+    control({ stateDir: state(), action: "pause", expectRevision: 0, by: "op" });
+    expect(start("1,2", id).result).toMatchObject({ code: "PAUSED" });
+    const db = os(join(state(), "state.db"));
+    try { expect(db.prepare("SELECT COUNT(*) AS n FROM runs").get()).toEqual({ n: 0 }); } finally { db.close(); }
+  });
+
+  it("is all-or-nothing: a refused claim releases only this call's earlier claims", () => {
+    const id = pf("1,2");
+    const db0 = os(join(state(), "state.db"));
+    claimIssue(db0, { issue: 2, owner: "other", runId: "x", now: Date.now() });
+    db0.close();
+    const stalePlan = pf("1,2");
+    // issue 2 now has a live lease, so the wave is no longer a fresh start
+    expect(start("1,2", id).result).toMatchObject({ code: expect.stringMatching(/STALE_PLAN|NOT_READY/) });
+    expect(stalePlan).not.toBe(id);
+    const db = os(join(state(), "state.db"));
+    try { expect(gr(db, 1)).toBeNull(); expect(gr(db, 2)).toMatchObject({ owner: "other" }); } finally { db.close(); }
+  });
+});
+
+describe("startWave all-or-nothing", () => {
+  it("releases only this call's earlier claims when a later claim is refused", async () => {
+    const { startWave } = await import("../src/orca/fleet-control.mjs");
+    const root2 = mkdtempSync(join(tmpdir(), "orca-wave2-"));
+    try {
+      const git = (...a: string[]) => spawnSync("git", a, { cwd: root2, encoding: "utf8" });
+      git("init", "-q", "-b", "main"); git("config", "user.email", "t@e.x"); git("config", "user.name", "t");
+      writeFileSync(join(root2, "a"), "a"); git("add", "a"); git("commit", "-qm", "i");
+      const db = openState(":memory:");
+      const exec = ((c: string, a: string[], cwd: string) => {
+        const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
+        if (c === "gh" && a[0] === "issue") return out({ number: Number(a[2]), title: "t", state: "OPEN", labels: [], body: "" });
+        if (c === "gh") return out([]);
+        if (c === "orca" && a[1] === "worker-list") return out({ result: { workers: [] } });
+        if (c === "orca") return { status: 1, stdout: "", stderr: "" };
+        return spawnSync(c, a, { cwd, encoding: "utf8" });
+      }) as never;
+      const state = join(root2, ".s");
+      const plan = preflight({ repoRoot: root2, stateDir: state, issues: [1, 2, 3], db, exec });
+      const released: number[] = [];
+      const r = startWave({ repoRoot: root2, stateDir: state, issues: [1, 2, 3], expectPlanId: plan.planId, owner: "op", runPrefix: "w", db, exec,
+        admitFn: () => ({ decision: "ADMIT" }), claim: ({ issue }: { issue: number }) => (issue === 3 ? { ok: false, code: "LEASE_CONFLICT" } : { ok: true }), release: ({ issue }: { issue: number }) => { released.push(issue); } });
+      expect(r).toMatchObject({ ok: false, code: "CLAIM_REFUSED", issue: 3, refusal: "LEASE_CONFLICT", releasedEarlierClaims: [1, 2] });
+      expect(released).toEqual([1, 2]);
+      expect(startWave({ repoRoot: root2, stateDir: state, issues: [1, 2, 3], expectPlanId: plan.planId, owner: "op", runPrefix: "w", db, exec, admitFn: () => ({ decision: "QUEUE", reasons: ["load"] }), claim: () => ({ ok: true }), release: () => {} })).toMatchObject({ code: "HOST_CONSTRAINED" });
+    } finally { rmSync(root2, { recursive: true, force: true }); }
+  });
+});

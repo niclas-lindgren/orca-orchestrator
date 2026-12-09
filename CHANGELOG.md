@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.11 - 2026-12-09
+
+- Add `orca fleet-start --issues N,M --plan-id ID --owner O --run-prefix P` (#29): an explicit, plan-bound wave start that re-runs the fleet preflight, refuses a stale plan, a dispatch pause, an unready wave or a constrained host, then claims every issue lease all-or-nothing as `P-<issue>` (releasing only its own earlier claims on a refusal) and registers learning runs like an installed-CLI claim. It starts no worker and waives no gate. Remaining for #29 needs a live host or the native panel: permission, disconnect/reconnect, concurrent-coordinator behavior against Orca, and scope-bound founder approval (#6).
+
 ## 0.5.10 - 2026-12-09
 
 - Enforce the fenced `review-browser` grant in every `orca review-*` command (#28): a supplied `--grant-token/--grant-issue/--grant-owner/--grant-run` is verified against the exact holder, token and live lease before the browser is touched (`REVIEW_GRANT_INVALID` otherwise) and re-checked afterwards (`grantStillHeld`); `resources.requireReviewGrant: true` makes it mandatory (`REVIEW_GRANT_REQUIRED`). Default behavior is unchanged. Remaining for #28 needs a real environment: native resource primitive check, real multi-process contention and independent review.

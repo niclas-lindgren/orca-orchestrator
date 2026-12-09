@@ -10,6 +10,7 @@
 //   orca checkpoint-reconcile --issue <n>   read-only verdict on a stored checkpoint vs Git, Task and dispatch; restarts nothing
 //   orca admission --kind worker|gate|install [--issue n --min-mem-mb m]   read-only measured host admission: ADMIT (exit 0), QUEUE (3), REFUSE (1)
 //   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
+//   orca fleet-start --issues 1,2 --plan-id id --owner o --run-prefix p   plan-bound, all-or-nothing lease claim for a wave; starts no worker
 //   orca fleet-control --action pause|resume|status [--expect-revision n --by name --reason text]   pause NEW dispatch only; stops no worker
 //   orca supervise --issue <n> --owner <o> --run <id> [--ttl-min m]   single-shot host-side renewal for verified live custody only
 //   orca next-action --issue <n>   read-only: typed next permissible operation (STOP on any uncertainty)
@@ -33,7 +34,9 @@ import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
-import { control, preflight } from "./fleet-control.mjs";
+import { control, preflight, startWave } from "./fleet-control.mjs";
+import { runCommand as runAuto } from "../auto/cli.mjs";
+import { captureCommand } from "../learn/telemetry.mjs";
 import { launchCheck } from "./launch-check.mjs";
 import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
 
@@ -93,6 +96,11 @@ export function parseArgs(argv) {
     const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
     if (!issues.length) return { error: "--issues must list comma-separated issue numbers" };
     return { command, issues, ...(flags["expect-plan-id"] ? { expectPlanId: flags["expect-plan-id"] } : {}) };
+  }
+  if (command === "fleet-start") {
+    const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
+    if (!issues.length) return { error: "--issues must list comma-separated issue numbers" };
+    return { command, issues, expectPlanId: flags["plan-id"], owner: flags.owner, runPrefix: flags["run-prefix"] };
   }
   if (command === "fleet-control") {
     if (!flags.action) return { error: "--action is required" };
@@ -165,7 +173,7 @@ function withGrantDb(repoRoot, fn) {
   try { return fn(db); } finally { db.close(); }
 }
 
-function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null }) {
+function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null, readHostFn = null }) {
   const parsed = parseArgs(argv);
   if (parsed.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: parsed.error } };
   const { command, issue, owner, runId, agent } = parsed;
@@ -194,6 +202,27 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     try {
       const receipt = preflight({ repoRoot, stateDir: defaultStateDir(repoRoot), issues: parsed.issues, db, exec, now: now(), expectPlanId: parsed.expectPlanId });
       return { code: receipt.ok ? 0 : 2, result: receipt };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "fleet-start") {
+    const stateDir = defaultStateDir(repoRoot);
+    const db = openState(resolve(stateDir, "state.db"));
+    try {
+      const claimWith = (args) => runAuto(["claim", "--issue", String(args.issue), "--owner", args.owner, "--run", args.runId], { repoRoot, stateDir, now: now() });
+      const receipt = startWave({
+        repoRoot, stateDir, issues: parsed.issues, expectPlanId: parsed.expectPlanId, owner: parsed.owner, runPrefix: parsed.runPrefix, db, exec, now: now(),
+        admitFn: ({ kind }) => admit({ stateDir, db, kind, now: now(), ...(readHostFn ? { host: readHostFn() } : {}) }),
+        claim: (a) => {
+          const r = claimWith(a);
+          // Same automatic run registration the installed CLI does for a claim.
+          try { captureCommand({ repoRoot, group: "auto", args: ["claim", "--issue", String(a.issue), "--owner", a.owner, "--run", a.runId], code: r.code, result: r.result, durationMs: 0 }); } catch { /* evidence only */ }
+          return r.result;
+        },
+        release: (a) => runAuto(["release", "--issue", String(a.issue), "--owner", a.owner, "--run", a.runId], { repoRoot, stateDir, now: now() }),
+      });
+      return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
     } finally {
       db.close();
     }
