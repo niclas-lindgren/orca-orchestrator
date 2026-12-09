@@ -30,6 +30,7 @@ function browser() {
     if (args[0] === "tab" && args[1] === "list") return ok({ tabs: [{ browserPageId: "p", worktreeId: "worker", profileId: "default", active: false, url: state.url }] });
     if (state.lostHost) return fail("browser_host_unavailable");
     if (args[0] === "click" && state.beforeClickUrl) state.url = state.beforeClickUrl;
+    if (args[0] === "snapshot" && args.includes("--expect-url")) return fail("invalid_argument");
     if (args.includes("--expect-url") && flag("--expect-url") !== state.url) return fail("browser_expected_url_mismatch");
     if (args[0] === "snapshot") return ok({ origin: state.url, refs: {
       e1: { role: "textbox", name: "Ask ChatGPT" }, e2: { role: "button", name: "Send" },
@@ -75,7 +76,9 @@ describe("durable review submission", () => {
     expect(f.state.clicks).toBe(1);
     for (const call of f.calls.filter((a) => ["fill", "click", "eval", "snapshot"].includes(a[0]))) {
       expect(call[call.indexOf("--page") + 1]).toBe("p");
-      expect(call).toContain("--expect-url");
+      // Orca's read-only snapshot rejects --expect-url; every acting/eval command must carry it.
+      if (call[0] === "snapshot") expect(call).not.toContain("--expect-url");
+      else expect(call).toContain("--expect-url");
     }
   });
 

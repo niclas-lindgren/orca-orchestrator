@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.19 - 2026-12-09
+
+- Fix every browser review command (`review-open`, `review-send`, `review-delete`) failing on Orca 1.4.261 with `Unknown flag --expect-url for command: snapshot`. `snapshot` is read-only and does not accept `--expect-url`, so the adapter no longer passes it there; `eval`, `fill` and `click` keep the exact-URL guard, so a navigation after a snapshot still fails closed before any action.
+
 ## 0.5.18 - 2026-12-09
 
 - Fix host admission being too narrow (reported on a real 7 GB host: 4.2 GB RAM available, low CPU, nothing running, yet every launch queued because swap was 63% used). Swap fullness is no longer a default queue reason: cold pages parked in swap cost nothing while RAM is free. The thrashing signal is now memory pressure (Linux PSI `/proc/pressure/memory` `some avg10`, default limit 10%); when PSI is unavailable it is unmeasured, not assumed. Swap fullness queues only when the operator opts in via `admission.maxSwapUsedFraction` and available RAM is also under twice the need. Add an `admission` block to `orca.config.json` to tune the memory, load, pressure and swap limits; it is honored by `orca admission`, `fleet-start` and the dispatcher. Measured pressure and swap are reported on every verdict.
