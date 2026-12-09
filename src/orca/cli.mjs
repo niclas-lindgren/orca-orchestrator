@@ -10,6 +10,9 @@
 //   orca checkpoint-reconcile --issue <n>   read-only verdict on a stored checkpoint vs Git, Task and dispatch; restarts nothing
 //   orca admission --kind worker|gate|install [--issue n --min-mem-mb m]   read-only measured host admission: ADMIT (exit 0), QUEUE (3), REFUSE (1)
 //   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
+//   orca preflight --issue n   typed read-only readiness checks for one issue
+//   orca review-authorize --issue n --owner o --run r --pr p --head sha --verdict APPROVE --reviewer-ref ref   record an exact-head review outcome (recorded, not verified)
+//   orca merge --issue n --pr p --owner o --run r [--strategy squash]   opt-in guarded merge of the exact verified head; idempotent and reconciling
 //   orca fleet-start --issues 1,2 --plan-id id --owner o --run-prefix p   plan-bound, all-or-nothing lease claim for a wave; starts no worker
 //   orca fleet-control --action pause|resume|status [--expect-revision n --by name --reason text]   pause NEW dispatch only; stops no worker
 //   orca supervise --issue <n> --owner <o> --run <id> [--ttl-min m]   single-shot host-side renewal for verified live custody only
@@ -32,6 +35,7 @@ import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { finalizeRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
+import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight, startWave } from "./fleet-control.mjs";
@@ -96,6 +100,20 @@ export function parseArgs(argv) {
     const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
     if (!issues.length) return { error: "--issues must list comma-separated issue numbers" };
     return { command, issues, ...(flags["expect-plan-id"] ? { expectPlanId: flags["expect-plan-id"] } : {}) };
+  }
+  if (command === "preflight") {
+    const n = Number(flags.issue);
+    return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
+  }
+  if (command === "review-authorize") {
+    const n = Number(flags.issue);
+    if (!Number.isInteger(n) || n <= 0 || !flags.owner || !flags.run) return { error: "--issue, --owner and --run are required" };
+    return { command, issue: n, owner: flags.owner, runId: flags.run, pr: Number(flags.pr), head: flags.head, verdict: flags.verdict, reviewerRef: flags["reviewer-ref"] };
+  }
+  if (command === "merge") {
+    const n = Number(flags.issue);
+    if (!Number.isInteger(n) || n <= 0 || !flags.owner || !flags.run || !Number.isInteger(Number(flags.pr)) || Number(flags.pr) <= 0) return { error: "--issue, --pr, --owner and --run are required" };
+    return { command, issue: n, owner: flags.owner, runId: flags.run, pr: Number(flags.pr), strategy: flags.strategy ?? "squash" };
   }
   if (command === "fleet-start") {
     const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
@@ -202,6 +220,18 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     try {
       const receipt = preflight({ repoRoot, stateDir: defaultStateDir(repoRoot), issues: parsed.issues, db, exec, now: now(), expectPlanId: parsed.expectPlanId });
       return { code: receipt.ok ? 0 : 2, result: receipt };
+    } finally {
+      db.close();
+    }
+  }
+  if (["preflight", "review-authorize", "merge"].includes(command)) {
+    const stateDir = defaultStateDir(repoRoot);
+    const db = openState(resolve(stateDir, "state.db"));
+    try {
+      const receipt = command === "preflight" ? preflightIssue({ repoRoot, stateDir, issue: parsed.issue, db, exec, now: now() })
+        : command === "review-authorize" ? reviewAuthorize({ db, ...parsed, now: now() })
+        : guardedMerge({ repoRoot, stateDir, db, ...parsed, exec, now: now() });
+      return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
     } finally {
       db.close();
     }
@@ -327,6 +357,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
         return Boolean(lease && lease.owner === owner && lease.run_id === runId && lease.lease_expires_at > now());
       };
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease });
+      // Durable proof for the guarded merge; a storage failure never changes the verification result.
+      if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, owner, runId, now: now() }); } catch { /* evidence only */ } }
       return { code: receipt.ok ? 0 : 1, result: receipt };
     } finally {
       db.close();

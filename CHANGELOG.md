@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.12 - 2026-12-09
+
+- Complete the typed delivery operations of #24: read-only `orca preflight --issue N` (config, gate, pause, clean checkout, open issue, next operation), `orca review-authorize` (an exact-head review outcome bound to the live lease, idempotent, recorded not verified), durable `verify` receipts written by a successful `orca verify-head`, and opt-in `orca merge` (`delivery.mergeEnabled`, default off). The merge requires a live lease, no pause, an eligible open non-draft PR, a verify receipt and an APPROVE authorization for the PR's exact current head, and passing required checks; it writes an intent receipt, merges with `--match-head-commit`, confirms on GitHub, is idempotent, and reconciles an interrupted attempt from GitHub instead of re-merging. A later commit invalidates both receipts. Simulated GitHub only; the trusted authorization boundary (#6), live concurrent-coordinator proof and independent exact-head review remain open.
+
 ## 0.5.11 - 2026-12-09
 
 - Add `orca fleet-start --issues N,M --plan-id ID --owner O --run-prefix P` (#29): an explicit, plan-bound wave start that re-runs the fleet preflight, refuses a stale plan, a dispatch pause, an unready wave or a constrained host, then claims every issue lease all-or-nothing as `P-<issue>` (releasing only its own earlier claims on a refusal) and registers learning runs like an installed-CLI claim. It starts no worker and waives no gate. Remaining for #29 needs a live host or the native panel: permission, disconnect/reconnect, concurrent-coordinator behavior against Orca, and scope-bound founder approval (#6).
