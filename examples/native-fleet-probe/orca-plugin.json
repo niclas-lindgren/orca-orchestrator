@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "fleet-capability-probe",
+  "name": "Fleet capability probe (read-only)",
+  "version": "0.4.15",
+  "description": "Diagnostic workspace/agent read probe. Not delivery authority or a fleet controller.",
+  "engines": { "orca": ">=1.4.246" },
+  "main": "worker.mjs",
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "agent:read" }],
+  "contributes": {
+    "commands": [{ "id": "fleet.probe", "title": "Fleet: read capability probe" }]
+  }
+}

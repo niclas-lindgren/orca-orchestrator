@@ -135,6 +135,27 @@ orca_guard({ group: "orca", command: "verify-head", args: ["--issue", "42", "--o
 
 Migration fails closed: do not claim work if native Orca or the installed guard adapter is unavailable.
 
+## Skill discovery and collisions
+
+This package owns only `orca-flow`, `orca-fleet` and `orca-improve`, in `skills/`.
+Orca owns native discovery stubs such as `orca-cli`, `orchestration`, `orca-linear`,
+`orca-jira` and `orca-plugin-authoring`. Let Orca install those globally and load their
+version-matched guides from the selected Orca executable; do not commit copies to
+this repository's `.agents/skills/`. That generated directory is ignored here.
+
+If a harness reports duplicate skill names, compare the reported file paths first.
+Keep one discovery source for each skill: either the installed package or an intentional
+repository-local copy, not both. In this repository the installed package is canonical
+for delivery skills and Orca's global stubs are canonical for native skills. Remove only
+confirmed redundant copies; never delete unrelated or locally customized consumer skills.
+Restart the agent session after fixing discovery. This change does not edit global skills,
+consumer settings or installed package copies. A standalone harness without Orca's global
+stubs must provision native Orca integration before using the delivery workflow.
+
+The legacy `install-skills` command is for intentional standalone repository copies;
+using it alongside Pi/Claude package discovery duplicates the same delivery skills.
+Do not run it as part of normal package installation.
+
 ## Version-skew rule
 
 The installed Pi/Claude package is the source of the shared skills and guard adapter. Native Orca is the source of orchestration semantics. A consumer lockfile no longer pins a separate orchestration implementation, eliminating the previous package-versus-skill skew.

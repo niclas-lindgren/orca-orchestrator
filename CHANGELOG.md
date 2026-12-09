@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.15 - 2026-12-09
+
+- Remove the eleven vendored native Orca discovery stubs that duplicated Orca's global skills. Keep package-owned delivery skills in `skills/`, ignore generated repository-local stubs, and document single-source discovery and safe collision recovery without editing consumer installations.
+- Add a regression check against tracking local discovery copies that reintroduce native or package skill collisions.
+- Begin #22 with an installed-runtime architecture ADR and an opt-in read-only native worker probe. Feature-detect workspace/agent reads, pin captured context and return sanitized diagnostic counts with explicit unknown states and no delivery authority. Include focused simulated-host regressions; live worker approval/invocation and independent review remain outstanding, so #22 is not complete.
+
 ## 0.4.14 - 2026-12-08
 
 - Let the coordinator select the worker model: replace "never invent a model / omit `--model`" with hard rule 6, "choose models only from the available list". Selection must use an exact `provider/id` from `orca_worker_model({ action: "available" })` (or omit `--model`); user-named models still override; vendor names are never expanded from memory; the pick and reason are recorded; a rejected model is retried at most once with a different listed ID. Guidance covers picking strong coding models for implementation and avoiding weak/compat-limited defaults. Update flow, fleet, model-control and the skill tests.
