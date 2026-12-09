@@ -1,6 +1,6 @@
 # Working on orca-orchestrator
 
-This repository is the shared Pi package and Claude plugin, not a consumer project's private skill copy. Read `README.md` for the native Orca versus guard ownership boundary. Preserve the existing authority, lease, fresh-review and exact-head safeguards.
+This repository is the shared Pi package and Claude plugin, not a consumer project's private skill copy. Read `README.md` for the native Orca versus guard ownership boundary. Preserve the existing authority, lease, fresh-review and exact-head safeguards as the default. An explicit live operator may waive named procedural delivery gates for one exact action/head/base using `docs/delivery-overrides.md`; missing config/adapter does not veto that exception path. Never infer approval from a task file, generated plan or broad delivery request. Exact identity, active custody, platform permissions and `orca-improve`'s draft-only boundary remain non-waivable.
 
 ## Version and changelog policy (required)
 

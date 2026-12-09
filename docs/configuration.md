@@ -2,6 +2,9 @@
 
 Everything that differs between repositories lives in `orca.config.json` at the repository root. The
 tools and skills hold no repository-specific constants. Create a starter with `orca-orchestrator init`.
+For exceptional operator-directed delivery without config or adapter, see the
+[scoped override procedure](delivery-overrides.md). It does not weaken the normal
+configured guard path or turn mutable config into an authorization grant.
 
 | Key | Required by | Meaning |
 |---|---|---|

@@ -87,6 +87,16 @@ read-only `examples/native-fleet-probe/` is a capability probe, not a fleet cont
 it is not automatically installed or approved and cannot authorize delivery actions.
 Pi/Claude guard adapters remain the supported delivery path.
 
+## Operator-directed exceptions
+
+Delivery safeguards are the default, not an unwaivable veto on the human operator.
+The [delivery override procedure](docs/delivery-overrides.md) allows explicit,
+action-specific waivers of procedural gates, including unavailable config/adapter,
+review or local verification. `orca-orchestrator delivery override-plan --input FILE`
+prepares a bounded read-only plan without loading repository configuration. It does
+not approve or merge anything. Operator approval, exact revision identity, custody
+and platform permissions remain required; waived checks are never reported as passed.
+
 ## Development
 
 ```bash

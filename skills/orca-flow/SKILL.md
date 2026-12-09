@@ -7,6 +7,10 @@ description: Deliver one GitHub issue end to end with native Orca orchestration 
 
 Deliver one issue without repository-local orchestration scripts. Native Orca owns worktree and worker lifecycle. The installed Pi extension or Claude plugin owns repository-specific guards that native Orca does not provide.
 
+## Operator-directed exception
+
+Normal delivery follows all gates below. If the live operator wants to waive a delivery gate, read the shared [delivery override procedure](../../docs/delivery-overrides.md). It takes precedence over this skill's procedural requirements **only** for the explicitly approved action, repository, exact head/base and named waivers. Missing config or adapter does not prevent preparing that read-only plan. A broad request to merge or add override support is not approval of a specific plan. A generated plan is not authorization; unwaived checks, exact identity, active lease/worker custody, native lifecycle safety and platform permissions remain mandatory. Do not fabricate review or verification success.
+
 ## Command surfaces
 
 Set the native binary once:

@@ -3,6 +3,7 @@
 //   orca-orchestrator auto <command> ...    lease, worktree, authority and repair-ledger commands
 //   orca-orchestrator orca <command> ...    dispatch, verify-head, cleanup and the ChatGPT review browser
 //   orca-orchestrator learn record|report|propose|packet|evaluate   append-only evidence, hypotheses, and pinned replay evaluation
+//   orca-orchestrator delivery override-plan --input FILE   prepare an operator override (read-only; no config required)
 //   orca-orchestrator init                  write a starter orca.config.json in the current repository
 //   orca-orchestrator install-skills [--dir <dir>]   copy the shipped skills into the repository (default .agents/skills)
 //   orca-orchestrator check-skills   [--dir <dir>]   exit 1 if the installed skills differ from the shipped ones
@@ -17,6 +18,7 @@ import { runCommand } from "../src/auto/cli.mjs";
 import { main as orcaMain } from "../src/orca/cli.mjs";
 import { runLearn } from "../src/learn/cli.mjs";
 import { runEvaluation } from "../src/eval/replay.mjs";
+import { runOverride } from "../src/delivery/override.mjs";
 
 const STARTER = {
   defaultBranch: "main",
@@ -41,7 +43,13 @@ function fail(code, message, exitCode = 2) {
 const [which, ...rest] = process.argv.slice(2);
 const repoRoot = resolveRepoRoot();
 
-if (which === "init") {
+if (which === "delivery") {
+  // An operator can prepare an exception when the normal adapter/config is unavailable.
+  // This read-only surface neither authenticates approval nor invokes guard/lifecycle mutations.
+  const { code, result } = runOverride(rest);
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  process.exitCode = code;
+} else if (which === "init") {
   const file = join(repoRoot, CONFIG_FILE);
   if (existsSync(file)) fail("CONFIG_EXISTS", `${file} already exists; edit it directly`);
   else {
@@ -76,5 +84,5 @@ if (which === "init") {
     else throw error;
   }
 } else {
-  fail("INVALID_ARGS", "usage: orca-orchestrator <auto|orca|learn|init|install-skills|check-skills> [args]");
+  fail("INVALID_ARGS", "usage: orca-orchestrator <auto|orca|learn|delivery|init|install-skills|check-skills> [args]");
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.16 - 2026-12-09
+
+- Add an explicit operator-directed exception procedure for named delivery gates, scoped to one action, repository and exact head/base. Keep normal guard behavior unchanged; preserve custody, revision identity, platform permissions and the improvement proposer's draft-only boundary. Report waived checks honestly rather than manufacturing passing review or verification receipts.
+- Add config-independent, read-only `delivery override-plan --input FILE` preparation for PR merges and direct fast-forwards. Validate bounded strict requests, clean checkout, repository/default-branch identity and current remote revisions; emit a short-lived approval request, never an authorization token or automatic merge.
+- Route flow/fleet skills and repository policy to the shared exception procedure, with focused regressions for malformed requests, stale evidence, non-waivable safeguards, sanitization and config-independent CLI behavior.
+
 ## 0.4.15 - 2026-12-09
 
 - Remove the eleven vendored native Orca discovery stubs that duplicated Orca's global skills. Keep package-owned delivery skills in `skills/`, ignore generated repository-local stubs, and document single-source discovery and safe collision recovery without editing consumer installations.

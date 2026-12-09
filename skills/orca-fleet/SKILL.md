@@ -7,6 +7,10 @@ description: Deliver several independent GitHub issues in parallel with one nati
 
 Coordinate up to three independent issues. Native Orca owns the run, task DAG, workers, retries, and child worktrees. The installed Pi extension or Claude MCP plugin supplies repository-specific leases, authority, repair, review, verification, and cleanup guards.
 
+## Operator-directed exception
+
+Normal delivery follows all gates below. If the live operator wants to waive a delivery gate, read the shared [delivery override procedure](../../docs/delivery-overrides.md). It takes precedence over this skill's procedural requirements **only** for the explicitly approved action, repository, exact head/base and named waivers. Missing config or adapter does not prevent preparing that read-only plan. A broad request to merge or add override support is not approval of a specific plan. A generated plan is not authorization; unwaived checks, exact identity, active lease/worker custody, native lifecycle safety and platform permissions remain mandatory. Do not fabricate review or verification success. Exceptions are per action/issue, never a fleet-wide switch.
+
 ## Command surfaces
 
 ```bash
