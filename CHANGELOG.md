@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-09
+
+- Add read-only `orca next-action --issue N` (Pi and Claude adapters): reduces the resume report to a closed typed operation (`CLAIM_AND_LAUNCH`, `ADOPT_AND_*`, `RECREATE_WORKTREE`, `CLEANUP`, `WAIT`, `INSPECT`, `STOP`) with required authority and observed lease/dispatch/head identity. Unknown or unreadable state maps to `STOP`; an expired run is adopted, never claimed over; no merge operation exists and the verdict is not authority. First slice of #24 (typed operations); preflight, handoff validation, guarded merge and idempotent receipts remain open, and only simulated tests cover it, not a live Orca run.
+
 ## 0.5.0 - 2026-12-09
 
 - Restore one shared, automatically invoked skill-level learning retrospective contract for flow and each fleet issue: pending implementation handoffs, verified terminal completion before evidence teardown, stable identity across adoption/retry, measured-only metrics, sanitized findings/dispositions, facts versus hypotheses, and honest failure/recovery reporting. Do not ask operators to run learning manually.

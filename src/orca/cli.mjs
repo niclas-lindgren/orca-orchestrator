@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca next-action --issue <n>   read-only: typed next permissible operation (STOP on any uncertainty)
 //   orca launch-check --issue <n> [--worktree <selector>]   read-only ALLOW/BLOCK verdict required before every worker-start
 //   npm run orca -- tick     one single-shot dispatcher wake (disabled until .local/auto/dispatcher.json enables it)
 //   npm run orca -- status   last dispatcher report, enabled and paused state
@@ -19,6 +20,7 @@ import { readStatus, tick } from "./dispatcher.mjs";
 import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
+import { nextAction } from "./next-action.mjs";
 import { launchCheck } from "./launch-check.mjs";
 import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
 
@@ -43,7 +45,7 @@ export function parseArgs(argv) {
     if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
     return { command, issue: n, ...(flags.worktree ? { worktree: flags.worktree } : {}) };
   }
-  if (command === "cleanup" || command === "resume-report") {
+  if (command === "cleanup" || command === "resume-report" || command === "next-action") {
     const n = Number(flags.issue);
     return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
   }
@@ -86,6 +88,15 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     try {
       const report = resumeReport({ repoRoot, issue: parsed.issue, db, stateDir: defaultStateDir(repoRoot), exec, now: now() });
       return { code: 0, result: report };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "next-action") {
+    // Read-only typed operation: an enum the coordinator branches on, never merge authority.
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      return { code: 0, result: nextAction({ repoRoot, issue: parsed.issue, db, stateDir: defaultStateDir(repoRoot), exec, now: now() }) };
     } finally {
       db.close();
     }

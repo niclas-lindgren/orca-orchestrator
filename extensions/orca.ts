@@ -24,7 +24,7 @@ const ALLOWED = {
     "auth-check", "founder-resume", "repair-record", "repair-status",
     "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget", "retrospective",
   ]),
-  orca: new Set(["verify-head", "resume-report", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
+  orca: new Set(["verify-head", "resume-report", "next-action", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
 } as const;
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
