@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca checkpoint-reconcile --issue <n>   read-only verdict on a stored checkpoint vs Git, Task and dispatch; restarts nothing
 //   orca admission --kind worker|gate|install [--issue n --min-mem-mb m]   read-only measured host admission: ADMIT (exit 0), QUEUE (3), REFUSE (1)
 //   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
 //   orca fleet-control --action pause|resume|status [--expect-revision n --by name --reason text]   pause NEW dispatch only; stops no worker
@@ -25,6 +26,7 @@ import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
+import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight } from "./fleet-control.mjs";
@@ -52,7 +54,7 @@ export function parseArgs(argv) {
     if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
     return { command, issue: n, ...(flags.worktree ? { worktree: flags.worktree } : {}) };
   }
-  if (command === "cleanup" || command === "resume-report" || command === "next-action") {
+  if (command === "cleanup" || command === "resume-report" || command === "next-action" || command === "checkpoint-reconcile") {
     const n = Number(flags.issue);
     return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
   }
@@ -155,6 +157,14 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     try {
       const receipt = supervise({ repoRoot, issue, owner, runId, db, stateDir: defaultStateDir(repoRoot), exec, now: now(), ...(parsed.ttlMs ? { ttlMs: parsed.ttlMs } : {}) });
       return { code: receipt.ok ? 0 : 2, result: receipt };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "checkpoint-reconcile") {
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      return { code: 0, result: reconcileCheckpoint({ db, stateDir: defaultStateDir(repoRoot), repoRoot, issue: parsed.issue, exec }) };
     } finally {
       db.close();
     }

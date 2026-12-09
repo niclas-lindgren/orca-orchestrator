@@ -12,6 +12,7 @@ import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
 import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource } from "./resources.mjs";
+import { readCheckpoint, writeCheckpoint } from "./checkpoint.mjs";
 import { runRetrospective } from "../learn/retrospective.mjs";
 
 export function parseFlags(argv) {
@@ -186,6 +187,27 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       if (!record.ok) return { code: 1, result: { ok: false, code: "DISPATCH_ACTIVE", record: { owner: record.record.owner, runId: record.record.runId, state: record.record.state } } };
       const r = adoptRun(db, { ...who, fromRunId: flags["from-run"], ttlMs, now });
       if (r.ok) record.rewrite?.();
+      return { code: r.ok ? 0 : 1, result: r };
+    }
+    if (command === "checkpoint-write" || command === "checkpoint-read") {
+      // Durable bounded continuation record under the state dir; see checkpoint.mjs. Starts nothing.
+      const allowed = command === "checkpoint-write" ? ["issue", "owner", "run", "input", "expect-seq"] : ["issue"];
+      const unknown = Object.keys(flags).filter((k) => !allowed.includes(k));
+      if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
+      if (command === "checkpoint-read") {
+        const issue = Number(flags.issue);
+        if (!Number.isInteger(issue) || issue <= 0) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--issue must be a positive integer" } };
+        const r = readCheckpoint(stateDir, issue);
+        return { code: r.ok ? 0 : 1, result: r };
+      }
+      const who = lease(flags);
+      if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
+      if (!flags.input) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--input FILE is required" } };
+      const expectSeq = flags["expect-seq"] === undefined ? undefined : Number(flags["expect-seq"]);
+      if (expectSeq !== undefined && !(Number.isInteger(expectSeq) && expectSeq >= 0)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--expect-seq must be a non-negative integer" } };
+      let input;
+      try { input = JSON.parse(readFileSync(flags.input, "utf8")); } catch { return { code: 1, result: { ok: false, code: "INPUT_UNREADABLE", error: "--input must be a readable JSON file" } }; }
+      const r = writeCheckpoint({ db, stateDir, repoRoot, ...who, input, expectSeq, now });
       return { code: r.ok ? 0 : 1, result: r };
     }
     if (command.startsWith("resource-")) {

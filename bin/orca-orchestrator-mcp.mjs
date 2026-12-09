@@ -12,9 +12,9 @@ const allowed = {
     "status", "claim", "renew", "release", "recover", "pause", "resume", "unpause",
     "auth-check", "founder-resume", "repair-record", "repair-status",
     "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget", "retrospective",
-    "resource-acquire", "resource-check", "resource-release", "resource-adopt", "resource-reclaim", "resource-status",
+    "resource-acquire", "resource-check", "resource-release", "resource-adopt", "resource-reclaim", "resource-status", "checkpoint-write", "checkpoint-read",
   ]),
-  orca: new Set(["verify-head", "resume-report", "next-action", "supervise", "fleet-preflight", "fleet-control", "admission", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
+  orca: new Set(["verify-head", "resume-report", "next-action", "supervise", "fleet-preflight", "fleet-control", "admission", "checkpoint-reconcile", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
 };
 
 const tool = {
