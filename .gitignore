@@ -1,5 +1,7 @@
 node_modules/
 coverage/
 .local/
+# Machine-local Claude permissions/settings are not evaluator inputs or package content.
+/.claude/settings.local.json
 # Orca installs version-matched native discovery stubs globally. Do not vendor them here.
 /.agents/skills/
