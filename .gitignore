@@ -1,3 +1,5 @@
 node_modules/
 coverage/
 .local/
+# Orca installs version-matched native discovery stubs globally. Do not vendor them here.
+/.agents/skills/

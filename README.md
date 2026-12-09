@@ -79,6 +79,14 @@ Repository-specific behaviour (the gate command, default branch, ChatGPT project
 worker instructions) comes from `orca.config.json`; see [docs/configuration.md](docs/configuration.md).
 To use it in a repository, see [docs/installing.md](docs/installing.md).
 
+## Native Fleet Control work
+
+The [native plugin architecture ADR](docs/native-plugin-architecture.md) records the
+installed-runtime API boundary and remaining evidence for issue #22. The opt-in,
+read-only `examples/native-fleet-probe/` is a capability probe, not a fleet controller;
+it is not automatically installed or approved and cannot authorize delivery actions.
+Pi/Claude guard adapters remain the supported delivery path.
+
 ## Development
 
 ```bash
