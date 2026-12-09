@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.20 - 2026-12-09
+
+- Make a learning identity mismatch visible. A real repository staged a handoff under `learning:1343:task_…` but recorded the terminal outcome as `fleet-1343-merge`, so the handoff's blocker and lesson were never linked to the merged outcome and stayed `pending` forever. `orca retrospective` now adds an `identityWarning` (`UNRESOLVED_HANDOFF_OTHER_RUN_ID`, listing the orphaned ids, capped at 8) to the receipt when the same issue has a handoff under a different run id with no terminal record. It is informational and never refuses a capture, because a truly new attempt legitimately gets a new id. The retrospective reference now states that a terminal packet must reuse the handoff's `runId`.
+
 ## 0.5.19 - 2026-12-09
 
 - Fix every browser review command (`review-open`, `review-send`, `review-delete`) failing on Orca 1.4.261 with `Unknown flag --expect-url for command: snapshot`. `snapshot` is read-only and does not accept `--expect-url`, so the adapter no longer passes it there; `eval`, `fill` and `click` keep the exact-URL guard, so a navigation after a snapshot still fails closed before any action.

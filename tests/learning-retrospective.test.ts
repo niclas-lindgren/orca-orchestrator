@@ -43,6 +43,16 @@ describe("shared bounded learning retrospective", () => {
     expect(report().summary.runs).toBe(0);
   });
 
+  it("warns, without refusing, when a terminal id differs from an unresolved handoff id for the same issue", () => {
+    expect(capture(packet())).not.toHaveProperty("identityWarning");
+    const mismatched = capture(terminal("blocked", { runId: "fleet-15-merge" }));
+    expect(mismatched).toMatchObject({ ok: true, terminal: true,
+      identityWarning: { code: "UNRESOLVED_HANDOFF_OTHER_RUN_ID", unresolvedHandoffs: ["learning:15:task-1"] } });
+    // The same id resolves cleanly, and other issues are never mentioned.
+    expect(capture(terminal("blocked"))).not.toHaveProperty("identityWarning");
+    expect(capture(packet({ runId: "learning:16:task-2", issue: 16 }))).not.toHaveProperty("identityWarning");
+  });
+
   it.each(["blocked", "failed", "abandoned"])("records a coordinator-attested %s outcome without claiming independent proof", (outcome) => {
     const result = capture(terminal(outcome));
     expect(result).toMatchObject({ ok: true, terminal: true, verification: { source: "coordinator-attested", independentlyVerified: false },

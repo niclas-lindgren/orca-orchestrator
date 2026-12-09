@@ -36,7 +36,7 @@ No new worker, scheduler, timer, paid inference or proposer session is needed.
 Use `learning:ISSUE:NATIVE_TASK_ID` (ASCII, at most 128 characters), or another
 already recorded stable per-issue attempt ID. Fleet-wide Run ID alone is **not** a
 unique per-issue learning ID. A truly new terminal delivery attempt gets a new ID;
-adoption and same-Task recovery do not. Never rewrite a terminal observation to
+adoption and same-Task recovery do not. The terminal packet **must reuse the handoff packet's `runId`** (read it from the durable reference); a different id leaves the handoff's lessons permanently unlinked from the outcome, and the receipt then carries `identityWarning` (`UNRESOLVED_HANDOFF_OTHER_RUN_ID`) naming the orphaned id. Treat that warning as a defect to report, not noise. Never rewrite a terminal observation to
 make a later retry appear to have been the original outcome.
 
 Write the request outside tracked product files. The CLI first persists an
