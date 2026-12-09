@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.10 - 2026-12-09
+
+- Enforce the fenced `review-browser` grant in every `orca review-*` command (#28): a supplied `--grant-token/--grant-issue/--grant-owner/--grant-run` is verified against the exact holder, token and live lease before the browser is touched (`REVIEW_GRANT_INVALID` otherwise) and re-checked afterwards (`grantStillHeld`); `resources.requireReviewGrant: true` makes it mandatory (`REVIEW_GRANT_REQUIRED`). Default behavior is unchanged. Remaining for #28 needs a real environment: native resource primitive check, real multi-process contention and independent review.
+
 ## 0.5.9 - 2026-12-09
 
 - Add pre-registered experiment tooling (#17): `learn experiment-register|experiment-result|experiment-analyze` seal hypothesis, primary metric, minimum improvement, non-regression criteria, planned pairs, pinned SHAs/fixtures/models/seed and budget approval before results; record immutable per-pair outcomes (order, failures, timeouts, null-as-unknown metrics, safety counts); and report completion including failures, a seeded bootstrap interval and a verdict. Verdicts never promote; unknown safety is never safe; unapproved live-agent budgets and extending past the plan are refused. Contract replay is labeled as not agent execution.

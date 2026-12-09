@@ -29,6 +29,8 @@ import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { finalizeRuns } from "../learn/finalize.mjs";
+import { checkResource } from "../auto/resources.mjs";
+import { activeConfig } from "../config.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight } from "./fleet-control.mjs";
@@ -120,7 +122,50 @@ function run(cmd, args, cwd) {
  * @param {string[]} argv
  * @param {{ repoRoot: string, exec?: (command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }, now?: () => number, ownsLease?: () => boolean }} options
  */
-export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null }) {
+export function main(argv, options) {
+  // Browser review commands may carry a fenced resource grant (see auto/resources.mjs). When
+  // `resources.requireReviewGrant` is true it is mandatory; when supplied it is always verified.
+  const { stripped, grant, error } = extractGrant(argv);
+  if (error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error } };
+  const isReview = stripped[0]?.startsWith("review-");
+  let required = false;
+  try { required = isReview && activeConfig().resources?.requireReviewGrant === true; } catch { required = false; }
+  if (isReview && (grant || required)) {
+    if (!grant) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_REQUIRED", error: "resources.requireReviewGrant is set: pass --grant-token, --grant-issue, --grant-owner and --grant-run for the review-browser grant" } };
+    const verdict = withGrantDb(options.repoRoot, (db) => checkResource(db, { resource: "review-browser", ...grant, now: (options.now ?? (() => Date.now()))() }));
+    if (!verdict.ok) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_INVALID", grantCode: verdict.code, error: "the review-browser grant is not held by this exact run and token; nothing was sent to the browser" } };
+    const out = mainUnguarded(stripped, options);
+    // A grant lost during the operation is reported, never ignored.
+    const after = withGrantDb(options.repoRoot, (db) => checkResource(db, { resource: "review-browser", ...grant, now: (options.now ?? (() => Date.now()))() }));
+    return { ...out, result: { ...out.result, grantStillHeld: after.ok === true } };
+  }
+  return mainUnguarded(stripped, options);
+}
+
+const GRANT_FLAGS = { "--grant-token": "token", "--grant-issue": "issue", "--grant-owner": "owner", "--grant-run": "runId" };
+function extractGrant(argv) {
+  const stripped = [];
+  const found = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const key = GRANT_FLAGS[argv[i]];
+    if (!key) { stripped.push(argv[i]); continue; }
+    if (argv[i + 1] === undefined || argv[i + 1].startsWith("--") || key in found) return { error: `${argv[i]} needs one value` };
+    found[key] = argv[i + 1];
+    i += 1;
+  }
+  const keys = Object.keys(found);
+  if (!keys.length) return { stripped };
+  const token = Number(found.token);
+  const issue = Number(found.issue);
+  if (keys.length !== 4 || !Number.isInteger(token) || !Number.isInteger(issue) || issue <= 0) return { error: "grant needs --grant-token, --grant-issue, --grant-owner and --grant-run together" };
+  return { stripped, grant: { token, issue, owner: found.owner, runId: found.runId } };
+}
+function withGrantDb(repoRoot, fn) {
+  const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+  try { return fn(db); } finally { db.close(); }
+}
+
+function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null }) {
   const parsed = parseArgs(argv);
   if (parsed.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: parsed.error } };
   const { command, issue, owner, runId, agent } = parsed;
