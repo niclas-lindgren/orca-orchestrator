@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.18 - 2026-12-09
+
+- Fix host admission being too narrow (reported on a real 7 GB host: 4.2 GB RAM available, low CPU, nothing running, yet every launch queued because swap was 63% used). Swap fullness is no longer a default queue reason: cold pages parked in swap cost nothing while RAM is free. The thrashing signal is now memory pressure (Linux PSI `/proc/pressure/memory` `some avg10`, default limit 10%); when PSI is unavailable it is unmeasured, not assumed. Swap fullness queues only when the operator opts in via `admission.maxSwapUsedFraction` and available RAM is also under twice the need. Add an `admission` block to `orca.config.json` to tune the memory, load, pressure and swap limits; it is honored by `orca admission`, `fleet-start` and the dispatcher. Measured pressure and swap are reported on every verdict.
+
 ## 0.5.17 - 2026-12-09
 
 - Fix a coordinator misrouting seen in a real repository: asked to "fix" a failing PR, the coordinator tried to make the change itself, then reported it was "awaiting coordinator edit access" and blocked on a `failed`/`unverifiable` dispatch. `orca-flow` now has an explicit section: an operator fix request is routed to the existing worker as a repair brief (never a coordinator edit), considering every dispatch on the Task and worktree, briefing a live-idle or unverifiable-but-reachable worker with native `send` after `worker-read`, retrying the same Task only for a proven-exited worker, and otherwise reporting the blocker with operator options (native release/abandon where Orca authorizes it, their own edit, or the scoped override). `orca resume-report` now lists `worker-read` and the `send` route for an unverifiable worker.

@@ -13,12 +13,13 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { activeConfig } from "../config.mjs";
 import { AUTO_COMMAND } from "../paths.mjs";
 import { isPaused, openState } from "../auto/state.mjs";
 import { buildDispatchPlan, dispatch, leaseHeldBy } from "./adapter.mjs";
 import { nativeNext, workerIsIn, worktreeWorkerStatus } from "./workers.mjs";
 import { finalizeRuns } from "../learn/finalize.mjs";
-import { DEFAULT_LIMITS, admit, readHost } from "./admission.mjs";
+import { admit, limitsFromConfig, readHost } from "./admission.mjs";
 import { resolveIssueWorktree } from "../auto/worktrees.mjs";
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -411,7 +412,7 @@ export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, n
     if (Number.isFinite(config.minAvailableMemMb)) {
       const db = openState(join(stateDir, "state.db"));
       try {
-        const verdict = admit({ stateDir, db, kind: "worker", limits: { ...DEFAULT_LIMITS, worker: { minAvailableMb: config.minAvailableMemMb } }, host: readHostFn(), now: at });
+        const verdict = admit({ stateDir, db, kind: "worker", limits: (() => { let base; try { base = limitsFromConfig(activeConfig()); } catch { base = limitsFromConfig(null); } return { ...base, worker: { minAvailableMb: config.minAvailableMemMb } }; })(), host: readHostFn(), now: at });
         if (verdict.decision !== "ADMIT") return finish("HOST_CONSTRAINED", { recon, errors: [...errors, ...verdict.reasons.map((r) => `admission ${verdict.decision}: ${r}`)] });
       } finally {
         db.close();

@@ -39,7 +39,7 @@ import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } fro
 import { pilotReport } from "./pilot-report.mjs";
 import { renderSuperviseUnit } from "./supervise-unit.mjs";
 import { supervise } from "./supervise.mjs";
-import { DEFAULT_LIMITS, admit } from "./admission.mjs";
+import { admit, limitsFromConfig } from "./admission.mjs";
 import { control, preflight, startWave } from "./fleet-control.mjs";
 import { runCommand as runAuto } from "../auto/cli.mjs";
 import { captureCommand } from "../learn/telemetry.mjs";
@@ -214,7 +214,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "admission") {
     const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
     try {
-      const limits = { ...DEFAULT_LIMITS, ...(parsed.minMemMb ? { [parsed.kind]: { minAvailableMb: parsed.minMemMb } } : {}), ...(parsed.maxLoadPerCpu ? { maxLoadPerCpu: parsed.maxLoadPerCpu } : {}) };
+      const base = (() => { try { return limitsFromConfig(activeConfig()); } catch { return limitsFromConfig(null); } })();
+      const limits = { ...base, ...(parsed.minMemMb ? { [parsed.kind]: { minAvailableMb: parsed.minMemMb } } : {}), ...(parsed.maxLoadPerCpu ? { maxLoadPerCpu: parsed.maxLoadPerCpu } : {}) };
       const verdict = admit({ stateDir: defaultStateDir(repoRoot), db, kind: parsed.kind, issue: parsed.issue, limits, now: now() });
       return { code: verdict.decision === "ADMIT" ? 0 : verdict.decision === "QUEUE" ? 3 : 1, result: verdict };
     } finally {
@@ -249,7 +250,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       const claimWith = (args) => runAuto(["claim", "--issue", String(args.issue), "--owner", args.owner, "--run", args.runId], { repoRoot, stateDir, now: now() });
       const receipt = startWave({
         repoRoot, stateDir, issues: parsed.issues, expectPlanId: parsed.expectPlanId, owner: parsed.owner, runPrefix: parsed.runPrefix, db, exec, now: now(),
-        admitFn: ({ kind }) => admit({ stateDir, db, kind, now: now(), ...(readHostFn ? { host: readHostFn() } : {}) }),
+        admitFn: ({ kind }) => admit({ stateDir, db, kind, now: now(), limits: (() => { try { return limitsFromConfig(activeConfig()); } catch { return limitsFromConfig(null); } })(), ...(readHostFn ? { host: readHostFn() } : {}) }),
         claim: (a) => {
           const r = claimWith(a);
           // Same automatic run registration the installed CLI does for a claim.

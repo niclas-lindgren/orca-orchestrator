@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireResource } from "../src/auto/resources.mjs";
 import { claimIssue, openState } from "../src/auto/state.mjs";
-import { DEFAULT_LIMITS, admit, decide, readHost } from "../src/orca/admission.mjs";
+import { DEFAULT_LIMITS, admit, decide, limitsFromConfig, readHost } from "../src/orca/admission.mjs";
 import { parseArgs } from "../src/orca/cli.mjs";
 import { tick } from "../src/orca/dispatcher.mjs";
 
@@ -12,8 +12,8 @@ const T0 = 1_000_000;
 const meminfo = (totalMb: number, availMb: number, swapTotalMb = 0, swapFreeMb = 0) =>
   `MemTotal: ${totalMb * 1024} kB\nMemFree: 1 kB\nMemAvailable: ${availMb * 1024} kB\nSwapTotal: ${swapTotalMb * 1024} kB\nSwapFree: ${swapFreeMb * 1024} kB\n`;
 const fake = (files: Record<string, string>, cpus = 4) => readHost({ read: (f: string) => files[f] ?? null, cpuCount: () => cpus, os: "linux" });
-const host = (totalMb: number, availMb: number, load = "0.50", swap: [number, number] = [0, 0]) =>
-  fake({ "/proc/meminfo": meminfo(totalMb, availMb, ...swap), "/proc/loadavg": `${load} 0 0 1/1 1` });
+const host = (totalMb: number, availMb: number, load = "0.50", swap: [number, number] = [0, 0], psi?: number) =>
+  fake({ "/proc/meminfo": meminfo(totalMb, availMb, ...swap), "/proc/loadavg": `${load} 0 0 1/1 1`, ...(psi === undefined ? {} : { "/proc/pressure/memory": `some avg10=${psi.toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n` }) });
 
 describe("readHost", () => {
   it("parses memory, load and swap, and lets a tighter cgroup limit govern", () => {
@@ -34,13 +34,36 @@ describe("decide", () => {
     expect(decide({ kind: "worker", host: host(7168, 4000) })).toMatchObject({ decision: "ADMIT", reasons: [] });
   });
   it("queues transient pressure with every reason, and refuses what can never fit or cannot be measured", () => {
-    const q = decide({ kind: "gate", host: host(7168, 1000, "9.0", [1000, 100]) });
+    const q = decide({ kind: "gate", host: host(7168, 1000, "9.0", [1000, 100], 30) });
     expect(q.decision).toBe("QUEUE");
     expect(q.reasons).toHaveLength(3);
+    expect(q.reasons.join()).toMatch(/memory pressure 30%/);
     expect(decide({ kind: "gate", host: host(2048, 2000) })).toMatchObject({ decision: "REFUSE" });
     expect(decide({ kind: "worker", host: { ok: false, error: "x" } })).toMatchObject({ decision: "REFUSE" });
     expect(decide({ kind: "bogus" as never, host: host(7168, 4000) })).toMatchObject({ decision: "REFUSE" });
   });
+  it("does not queue on a full swap device alone: ample RAM, low load and no stalls is admitted", () => {
+    // Reported on a real host: 4.2 GB available, low CPU, swap 63% used (cold pages) blocked every launch.
+    const h = host(7168, 4200, "0.30", [4096, 1516], 0.4);
+    expect(h).toMatchObject({ swapUsedFraction: 0.63, memoryPressure: 0.4 });
+    expect(decide({ kind: "worker", host: h })).toMatchObject({ decision: "ADMIT", reasons: [] });
+    expect(decide({ kind: "gate", host: h })).toMatchObject({ decision: "ADMIT" });
+    expect(decide({ kind: "worker", host: host(7168, 4200, "0.30", [4096, 100]) }).decision).toBe("ADMIT");
+  });
+
+  it("queues on real thrashing, and honours an opt-in swap limit only when headroom is also thin", () => {
+    expect(decide({ kind: "worker", host: host(7168, 4200, "0.30", [4096, 1516], 25) })).toMatchObject({ decision: "QUEUE" });
+    const strict = { ...DEFAULT_LIMITS, maxSwapUsedFraction: 0.5 };
+    expect(decide({ kind: "worker", host: host(7168, 4200, "0.30", [4096, 1516]), limits: strict }).decision).toBe("ADMIT");
+    expect(decide({ kind: "worker", host: host(7168, 2000, "0.30", [4096, 1516]), limits: strict }).reasons.join()).toMatch(/swap 63% used.*only 2000 MB/);
+  });
+
+  it("reads operator limits from config and ignores invalid values", () => {
+    expect(limitsFromConfig(null)).toBe(DEFAULT_LIMITS);
+    const l = limitsFromConfig({ admission: { workerMinAvailableMb: 1000, gateMinAvailableMb: -5, maxLoadPerCpu: "high", maxMemoryPressure: 25, maxSwapUsedFraction: 0.8 } });
+    expect(l).toMatchObject({ worker: { minAvailableMb: 1000 }, gate: { minAvailableMb: DEFAULT_LIMITS.gate.minAvailableMb }, maxLoadPerCpu: 1.5, maxMemoryPressure: 25, maxSwapUsedFraction: 0.8 });
+  });
+
   it("reports wait time from the first queued moment", () => {
     expect(decide({ kind: "worker", host: host(7168, 100), now: T0 + 5000, queuedSince: T0 })).toMatchObject({ decision: "QUEUE", waitedMs: 5000 });
   });

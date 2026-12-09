@@ -13,8 +13,28 @@ export const DEFAULT_LIMITS = Object.freeze({
   install: { minAvailableMb: 2048 },
   gate: { minAvailableMb: 3072 },
   maxLoadPerCpu: 1.5,
-  maxSwapUsedFraction: 0.5,
+  // Memory pressure (PSI `some avg10`, percent of time tasks stalled on memory) is the thrashing signal. A full
+  // swap device alone is not: cold pages parked in swap cost nothing while RAM is free and nothing stalls.
+  maxMemoryPressure: 10,
+  // Opt-in only (null = off). When set, swap fullness queues work only if RAM headroom is also thin.
+  maxSwapUsedFraction: null,
 });
+
+const num = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+/** Operator limits from `orca.config.json` `admission`, over the defaults. Invalid values are ignored, never trusted. */
+export function limitsFromConfig(config = null) {
+  const a = config?.admission;
+  if (!a || typeof a !== "object") return DEFAULT_LIMITS;
+  const swap = a.maxSwapUsedFraction === null ? null : num(a.maxSwapUsedFraction);
+  return {
+    worker: { minAvailableMb: num(a.workerMinAvailableMb) ?? DEFAULT_LIMITS.worker.minAvailableMb },
+    install: { minAvailableMb: num(a.installMinAvailableMb) ?? DEFAULT_LIMITS.install.minAvailableMb },
+    gate: { minAvailableMb: num(a.gateMinAvailableMb) ?? DEFAULT_LIMITS.gate.minAvailableMb },
+    maxLoadPerCpu: num(a.maxLoadPerCpu) ?? DEFAULT_LIMITS.maxLoadPerCpu,
+    maxMemoryPressure: num(a.maxMemoryPressure) ?? DEFAULT_LIMITS.maxMemoryPressure,
+    maxSwapUsedFraction: swap ?? DEFAULT_LIMITS.maxSwapUsedFraction,
+  };
+}
 // Gate and install work is serialized through these shared grants (resource-acquire).
 const SERIAL = { gate: /^gate:/, install: /^install:/ };
 
@@ -42,10 +62,13 @@ export function readHost({ read = readText, cpuCount = () => cpus().length, os =
     totalMb = Math.min(totalMb, limitMb);
     availableMb = Math.min(availableMb, Math.max(0, limitMb - Math.floor(Number(cur) / 1048576)));
   }
+  // Pressure stall information (Linux 4.20+, cgroup-aware kernels). Absent means unmeasured, not zero.
+  const psi = /^some avg10=([\d.]+)/m.exec(read("/proc/pressure/memory") ?? "");
+  const memoryPressure = psi ? Number(psi[1]) : null;
   const swapTotal = field("SwapTotal") ?? 0;
   const swapFree = field("SwapFree") ?? 0;
   const cpuN = Math.max(1, cpuCount());
-  return { ok: true, totalMb, availableMb, cpus: cpuN, load1, loadPerCpu: Number((load1 / cpuN).toFixed(2)), swapUsedFraction: swapTotal > 0 ? Number(((swapTotal - swapFree) / swapTotal).toFixed(2)) : 0 };
+  return { ok: true, totalMb, availableMb, cpus: cpuN, load1, loadPerCpu: Number((load1 / cpuN).toFixed(2)), memoryPressure, swapUsedFraction: swapTotal > 0 ? Number(((swapTotal - swapFree) / swapTotal).toFixed(2)) : 0 };
 }
 
 /**
@@ -56,12 +79,15 @@ export function decide({ kind, host, limits = DEFAULT_LIMITS, grants = [], now =
   const need = limits[kind]?.minAvailableMb;
   if (!Number.isFinite(need)) return { decision: "REFUSE", kind, reasons: [`unknown kind or limit for ${kind}`] };
   if (!host?.ok) return { decision: "REFUSE", kind, reasons: [`host not measurable: ${host?.error ?? "unknown"}; unknown state fails closed`] };
-  const measured = { totalMb: host.totalMb, availableMb: host.availableMb, loadPerCpu: host.loadPerCpu, swapUsedFraction: host.swapUsedFraction };
+  const measured = { totalMb: host.totalMb, availableMb: host.availableMb, loadPerCpu: host.loadPerCpu, swapUsedFraction: host.swapUsedFraction, memoryPressure: host.memoryPressure ?? null };
   if (need > host.totalMb) return { decision: "REFUSE", kind, reasons: [`needs ${need} MB but the host or cgroup has only ${host.totalMb} MB; it can never fit`], measured };
   const reasons = [];
   if (host.availableMb < need) reasons.push(`available memory ${host.availableMb} MB is below the ${need} MB needed for ${kind}`);
   if (host.loadPerCpu > limits.maxLoadPerCpu) reasons.push(`load ${host.loadPerCpu} per CPU exceeds ${limits.maxLoadPerCpu}`);
-  if (host.swapUsedFraction > limits.maxSwapUsedFraction) reasons.push(`swap ${Math.round(host.swapUsedFraction * 100)}% used, above ${Math.round(limits.maxSwapUsedFraction * 100)}%`);
+  if (host.memoryPressure !== null && host.memoryPressure !== undefined && host.memoryPressure > limits.maxMemoryPressure) reasons.push(`memory pressure ${host.memoryPressure}% of time stalled (limit ${limits.maxMemoryPressure}%): the host is actively thrashing`);
+  // Swap fullness alone is informational. With a configured limit it queues only when RAM headroom is also thin.
+  if (limits.maxSwapUsedFraction !== null && limits.maxSwapUsedFraction !== undefined && host.swapUsedFraction > limits.maxSwapUsedFraction && host.availableMb < need * 2)
+    reasons.push(`swap ${Math.round(host.swapUsedFraction * 100)}% used, above the configured ${Math.round(limits.maxSwapUsedFraction * 100)}%, with only ${host.availableMb} MB available`);
   const holders = SERIAL[kind] ? grants.filter((g) => SERIAL[kind].test(g.resource)) : [];
   for (const g of holders) reasons.push(`${g.resource} is held by issue #${g.issue} (${g.operation}) for ${Math.round((now - g.grantedAt) / 1000)}s; holder status ${g.holderStatus}`);
   if (!reasons.length) return { decision: "ADMIT", kind, reasons: [], measured, waitedMs: queuedSince === null ? 0 : now - queuedSince };
