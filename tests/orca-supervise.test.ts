@@ -1,0 +1,92 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { adoptRun, bindNativeWorker, claimIssue, getRun, handoverRun, openState } from "../src/auto/state.mjs";
+import { supervise } from "../src/orca/supervise.mjs";
+import { parseArgs } from "../src/orca/cli.mjs";
+
+const T0 = 1_000_000;
+const TTL = 30 * 60_000;
+
+describe("deterministic supervision wake", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "orca-sup-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = () => { const p = join(dir, "wt"); mkdirSync(p, { recursive: true }); return p; };
+  const setup = (bind: string | null = "ctx_1") => {
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 7, owner: "a", runId: "r1", now: T0 });
+    if (bind) bindNativeWorker(db, { issue: 7, owner: "a", runId: "r1", nativeRunId: "run_1", taskId: "t1", dispatchId: bind, worktree: `path:${wt()}`, now: T0 });
+    return db;
+  };
+  const exec = (worker: Record<string, unknown> | null, status = 0) => ((cmd: string, args: string[]) => {
+    if (cmd !== "orca") throw new Error(`unexpected ${cmd}`);
+    if (status) return { status, stdout: "", stderr: "down" };
+    return { status: 0, stdout: JSON.stringify({ result: { workers: worker ? [worker] : [] } }), stderr: "" };
+  }) as never;
+  const live = () => ({ dispatchId: "ctx_1", liveness: "live", workspace: `repo::${join(dir, "wt")}` });
+  const go = (db: ReturnType<typeof openState>, e: never, extra: Record<string, unknown> = {}) =>
+    supervise({ repoRoot: dir, issue: 7, owner: "a", runId: "r1", db, stateDir: join(dir, "state"), exec: e, now: T0 + 60_000, ...extra });
+
+  it("renews exactly once for a verified live worker on this host", () => {
+    const db = setup();
+    const r = go(db, exec(live()));
+    expect(r).toMatchObject({ ok: true, renewed: true, code: "RENEWED", leaseExpiresAt: T0 + 60_000 + TTL });
+    expect(getRun(db, 7)).toMatchObject({ lease_expires_at: T0 + 60_000 + TTL, heartbeat_at: T0 + 60_000 });
+  });
+
+  it.each([
+    ["unverifiable", { ...{ dispatchId: "ctx_1", workspace: "" }, liveness: "unverifiable" }, "WORKER_UNVERIFIABLE"],
+    ["exited", { dispatchId: "ctx_1", liveness: "exited", state: "succeeded" }, "WORKER_EXITED"],
+    ["unlisted", null, "WORKER_NOT_LISTED"],
+  ])("does not renew for a %s worker", (_n, worker, code) => {
+    const db = setup();
+    const before = getRun(db, 7).lease_expires_at;
+    expect(go(db, exec(worker as never))).toMatchObject({ renewed: false, code });
+    expect(getRun(db, 7).lease_expires_at).toBe(before);
+  });
+
+  it("does not renew when Orca is unreadable, on a foreign host, or without evidence", () => {
+    expect(go(setup(), exec(null, 1))).toMatchObject({ renewed: false, code: "ORCA_UNREADABLE" });
+    expect(go(setup(), exec({ ...live(), workspace: "repo::/nonexistent/elsewhere" }))).toMatchObject({ renewed: false, code: "WRONG_HOST" });
+    expect(go(setup(null), exec(live()))).toMatchObject({ renewed: false, code: "NO_CUSTODY_EVIDENCE" });
+    expect(go(setup("pending:req1"), exec(live()))).toMatchObject({ renewed: false, code: "BINDING_PROVISIONAL" });
+  });
+
+  it("stops at the custody ceiling instead of extending abandoned custody forever", () => {
+    const db = setup();
+    expect(go(db, exec(live()), { maxCustodyMs: 30_000 })).toMatchObject({ renewed: false, code: "CUSTODY_CEILING" });
+  });
+
+  it("never revives a lapsed lease and is fenced after adoption or handover", () => {
+    const db = setup();
+    expect(go(db, exec(live()), { now: T0 + TTL + 1 })).toMatchObject({ renewed: false, code: "LEASE_LAPSED" });
+    adoptRun(db, { issue: 7, owner: "b", runId: "r2", fromRunId: "r1", now: T0 + TTL + 2 });
+    expect(go(db, exec(live()), { now: T0 + TTL + 3 })).toMatchObject({ renewed: false, code: "LEASE_NOT_HELD" });
+    const db2 = setup();
+    handoverRun(db2, { issue: 7, owner: "a", runId: "r1", now: T0 + 1 });
+    expect(go(db2, exec(live()))).toMatchObject({ renewed: false, code: "LEASE_LAPSED" });
+  });
+
+  it("honours pause and terminal runs, and duplicate supervisors are idempotent", () => {
+    const db = setup();
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(join(dir, "state", "PAUSED"), "");
+    const paused = go(db, exec(live()));
+    expect(paused).toMatchObject({ renewed: false, code: "PAUSED" });
+    rmSync(join(dir, "state", "PAUSED"), { force: true });
+    const a = go(db, exec(live()));
+    const b = go(db, exec(live()));
+    expect(a.renewed && b.renewed).toBe(true);
+    expect(getRun(db, 7).lease_expires_at).toBe(T0 + 60_000 + TTL);
+    db.prepare("UPDATE runs SET state = 'PARKED' WHERE issue = 7").run();
+    expect(go(db, exec(live()))).toMatchObject({ renewed: false, code: "RUN_TERMINAL" });
+  });
+
+  it("rejects bad ttl and parses the command", () => {
+    expect(go(setup(), exec(live()), { ttlMs: 24 * 60 * 60_000 })).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+    expect(parseArgs(["supervise", "--issue", "7", "--owner", "a", "--run", "r1", "--ttl-min", "10"])).toMatchObject({ command: "supervise", ttlMs: 600_000 });
+    expect(parseArgs(["supervise", "--issue", "7", "--owner", "a"])).toHaveProperty("error");
+  });
+});

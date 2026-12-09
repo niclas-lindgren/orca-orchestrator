@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.2 - 2026-12-09
+
+- Add single-shot `orca supervise --issue N --owner O --run R [--ttl-min M]` (Pi and Claude adapters) so renewal can run on the execution host from a timer instead of LLM polling. It renews at most once, only for a confirmed native binding whose worker Orca proves live in a worktree on this host, with a fenced owner/run identity, TTL capped at 60 minutes and an 8-hour custody ceiling from the binding. It refuses on pause, lapsed/foreign/terminal lease, missing or provisional binding, unreadable/unlisted/unverifiable/exited worker, wrong host and ceiling; it never revives, adopts, unbinds, releases or transitions. Idempotent under duplicate supervisors; adoption or handover fences a stale one. First slice of #25: simulated tests only. Native event subscription, blocker notifications, installing the timer, and live crash/restart/long-wait proof remain open.
+
 ## 0.5.1 - 2026-12-09
 
 - Add read-only `orca next-action --issue N` (Pi and Claude adapters): reduces the resume report to a closed typed operation (`CLAIM_AND_LAUNCH`, `ADOPT_AND_*`, `RECREATE_WORKTREE`, `CLEANUP`, `WAIT`, `INSPECT`, `STOP`) with required authority and observed lease/dispatch/head identity. Unknown or unreadable state maps to `STOP`; an expired run is adopted, never claimed over; no merge operation exists and the verdict is not authority. First slice of #24 (typed operations); preflight, handoff validation, guarded merge and idempotent receipts remain open, and only simulated tests cover it, not a live Orca run.

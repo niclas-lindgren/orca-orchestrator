@@ -117,6 +117,8 @@ GUARD auto renew --issue ISSUE --owner OWNER --run RUN_ID --ttl-min 30
 
 Lease loss stops all mutation immediately.
 
+For a long review, CI or user wait with a confirmed native worker, an execution-host timer may run `GUARD orca supervise --issue ISSUE --owner OWNER --run RUN_ID --ttl-min 30` instead of relying on LLM polling. It renews once only for verified live custody on this host (never for a paused, lapsed, foreign, provisional, unverifiable or exited state, nor past the custody ceiling) and never unbinds, releases or transitions; a non-`RENEWED` code is a stop-and-report signal, not a retry.
+
 ## Create the native issue worktree
 
 Native Orca, not the guard adapter, creates the worktree:

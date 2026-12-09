@@ -131,7 +131,8 @@ dead worker is resumed by transferring the issue lease (`auto adopt`) and then u
 mechanisms: `run-use` to bind a coordinator, `worker-start --retry-of` to retry a Task in the
 existing worktree. `orca resume-report` reads the lease store, Git, GitHub and `worker-list` and says
 which case applies; `orca next-action --issue N` reduces that to one typed, read-only operation
-(`STOP` on any uncertainty, never a merge operation) that each mutating call still re-verifies. Pi and Claude expose
+(`STOP` on any uncertainty, never a merge operation) that each mutating call still re-verifies.
+`orca supervise` is a single-shot, host-side renewal for a timer: it extends a lease only for verified live custody within a ceiling, and never revives, adopts, unbinds or infers exit from silence. Pi and Claude expose
 allowlisted installed-package guard adapters, issue leases bind durably to native run/task/dispatch
 receipts, and consumer repositories no longer need orchestration npm scripts or a package dependency.
 Proposal-only learning and independent promotion policy remain unchanged.

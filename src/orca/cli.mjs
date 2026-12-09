@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca supervise --issue <n> --owner <o> --run <id> [--ttl-min m]   single-shot host-side renewal for verified live custody only
 //   orca next-action --issue <n>   read-only: typed next permissible operation (STOP on any uncertainty)
 //   orca launch-check --issue <n> [--worktree <selector>]   read-only ALLOW/BLOCK verdict required before every worker-start
 //   npm run orca -- tick     one single-shot dispatcher wake (disabled until .local/auto/dispatcher.json enables it)
@@ -21,6 +22,7 @@ import { verifyHead } from "./verify-head.mjs";
 import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
+import { supervise } from "./supervise.mjs";
 import { launchCheck } from "./launch-check.mjs";
 import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
 
@@ -62,6 +64,14 @@ export function parseArgs(argv) {
       ...(command === "review-delete" && flags["project-id"] ? { projectId: flags["project-id"] } : {}),
     };
   }
+  if (command === "supervise") {
+    const n = Number(flags.issue);
+    const ttl = flags["ttl-min"] === undefined ? undefined : Number(flags["ttl-min"]);
+    if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
+    if (!flags.owner || !flags.run) return { error: "--owner and --run are required" };
+    if (ttl !== undefined && !(ttl > 0)) return { error: "--ttl-min must be positive" };
+    return { command, issue: n, owner: flags.owner, runId: flags.run, ...(ttl === undefined ? {} : { ttlMs: ttl * 60_000 }) };
+  }
   const issue = Number(flags.issue);
   if (!["plan", "dispatch", "verify-head"].includes(command)) return { error: `unknown command ${command ?? ""}`.trim() };
   if (!Number.isInteger(issue) || issue <= 0) return { error: "--issue must be a positive integer" };
@@ -88,6 +98,16 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     try {
       const report = resumeReport({ repoRoot, issue: parsed.issue, db, stateDir: defaultStateDir(repoRoot), exec, now: now() });
       return { code: 0, result: report };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "supervise") {
+    // Single-shot: renews at most once and only for verified live custody. A timer on the execution host calls it.
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const receipt = supervise({ repoRoot, issue, owner, runId, db, stateDir: defaultStateDir(repoRoot), exec, now: now(), ...(parsed.ttlMs ? { ttlMs: parsed.ttlMs } : {}) });
+      return { code: receipt.ok ? 0 : 2, result: receipt };
     } finally {
       db.close();
     }
