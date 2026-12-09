@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.17 - 2026-12-09
+
+- Fix a coordinator misrouting seen in a real repository: asked to "fix" a failing PR, the coordinator tried to make the change itself, then reported it was "awaiting coordinator edit access" and blocked on a `failed`/`unverifiable` dispatch. `orca-flow` now has an explicit section: an operator fix request is routed to the existing worker as a repair brief (never a coordinator edit), considering every dispatch on the Task and worktree, briefing a live-idle or unverifiable-but-reachable worker with native `send` after `worker-read`, retrying the same Task only for a proven-exited worker, and otherwise reporting the blocker with operator options (native release/abandon where Orca authorizes it, their own edit, or the scoped override). `orca resume-report` now lists `worker-read` and the `send` route for an unverifiable worker.
+
 ## 0.5.16 - 2026-12-09
 
 - Fix `orca register-existing-runs` failing with an opaque `REGISTER_FAILED` on a real repository. A run id shared by several issues (older fleets reused the fleet-wide id) violated the learning store's primary key and aborted the whole backfill. Shared ids are now skipped with a stated reason and reported by the pilot report as unregisterable, unique runs still register, the backfill is one transaction (nothing is left half-registered), and any real failure now carries a sanitized `reason`. `finalize-learning` failures also carry a reason.

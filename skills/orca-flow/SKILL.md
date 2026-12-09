@@ -159,6 +159,19 @@ Read [resuming workers](references/resuming-workers.md) before recovery. It appl
    - `CLEANUP`: a PR is merged; go to cleanup.
 4. Before leaving, hand a live run to the next coordinator with `GUARD auto handover`, not by letting the lease lapse.
 
+## When the operator asks you to fix an issue or PR that already has a worker
+
+The coordinator never edits the worker's worktree, so "fix it" means **route the fix to the worker**, not "make the change myself". Waiting for "coordinator edit access" is a sign of misrouting.
+
+1. `GUARD orca resume-report --issue ISSUE` and list **every** dispatch on that Task and worktree, not only the one the guard binding names (a stale binding can point at an exited dispatch while a later one still exists).
+2. Write a repair brief: the exact failing check or finding, file and line, what must stay true (reconcile the cause, for example map the new entries rather than only changing an expected count), and the required gate and push.
+3. Deliver it by the first applicable route:
+   - a worker that is live and idle, **including `liveness: unverifiable`**: `worker-read --dispatch ID` to see whether an agent is still there, then `ORCA orchestration send --to dispatch:ID --subject ... --body ...` with the brief. Do not start another agent beside it.
+   - a worker proven exited (`liveness: exited`): same-Task retry through `launch-check` and `worker-start --retry-of`, with the brief as the continuation handoff.
+   - no worker you can reach and Orca cannot prove one gone: report that blocker with the `worker-show`/`worker-read` evidence. Do not edit, start a duplicate or bypass `launch-check`; offer the operator the native release/abandon route (only when Orca authorizes it), their own edit, or the scoped override in the delivery override procedure.
+4. A live lease held by another identity (`LEASE_LIVE`) needs `auto handover` or `auto adopt` before you act; never ignore it.
+5. After the worker pushes, re-run the gate evidence on the new head: a new head needs fresh `verify-head`, and review unless the operator waived it for that exact head.
+
 ## Authority and implementation
 
 Before edits, run:

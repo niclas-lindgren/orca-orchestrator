@@ -157,7 +157,7 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
     return { code: "ATTACH_LIVE_WORKER", reason: "a worker is still running in this worktree; do not start another", next: () => [...adopt, `${NATIVE} worker-show --dispatch ${live[0].dispatchId} --json`, `${NATIVE} send --to dispatch:${live[0].dispatchId} --subject resume --body "<new coordinator, current state>"`, ...native(live[0])] };
   }
   if (unverifiable.length) {
-    return { code: "WORKER_UNVERIFIABLE", reason: "Orca cannot prove the worker exited; do not start, stop or abandon on silence", next: () => unverifiable.map((w) => `${NATIVE} worker-show --dispatch ${w.dispatchId} --json`) };
+    return { code: "WORKER_UNVERIFIABLE", reason: "Orca cannot prove the worker exited; do not start, stop or abandon on silence", next: () => unverifiable.flatMap((w) => [`${NATIVE} worker-show --dispatch ${w.dispatchId} --json`, `${NATIVE} worker-read --dispatch ${w.dispatchId}  # is an agent still there, and is it idle?`, `${NATIVE} send --to dispatch:${w.dispatchId} --subject "Continue issue" --body "<the repair brief and current state>"  # ONLY if it is live and idle; this is how a requested fix reaches the worker, never a coordinator edit`]) };
   }
   if (worktree) {
     const sel = worktree.id ? `id:${worktree.id}` : `path:${worktree.path}`;

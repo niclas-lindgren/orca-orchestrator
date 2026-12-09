@@ -498,3 +498,14 @@ describe("agent package distribution", () => {
     }
   });
 });
+
+describe("operator fix requests route to the worker", () => {
+  const flow = readFileSync(join(root, "skills", "orca-flow", "SKILL.md"), "utf8");
+  it("tells the coordinator to brief the existing worker, including an unverifiable one, and never edit itself", () => {
+    expect(flow).toContain("## When the operator asks you to fix an issue or PR that already has a worker");
+    expect(flow).toMatch(/route the fix to the worker/);
+    expect(flow).toMatch(/\*\*every\*\* dispatch on that Task and worktree/);
+    expect(flow).toMatch(/including `liveness: unverifiable`/);
+    expect(flow).toMatch(/Do not edit, start a duplicate or bypass `launch-check`/);
+  });
+});

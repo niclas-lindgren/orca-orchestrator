@@ -157,7 +157,9 @@ describe("resume report", () => {
     bindNativeWorker(db, { issue: 7, owner: "a", runId: "r1", nativeRunId: "n", taskId: "task_1", dispatchId: "ctx_1", worktree: "id:wt", now: T0 });
     const wk = (liveness: string) => ({ dispatchId: "ctx_1", taskId: "task_1", state: "ready", liveness, workspace: `repo::${path}` });
     expect(report(db, world({ workers: [wk("live")] }))).toMatchObject({ recommendation: "ATTACH_LIVE_WORKER" });
-    expect(report(db, world({ workers: [wk("unverifiable")] }))).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
+    const unv = report(db, world({ workers: [wk("unverifiable")] }));
+    expect(unv).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
+    expect(unv.next.join("\n")).toMatch(/worker-read[\s\S]*send --to dispatch:[\s\S]*never a coordinator edit/);
     const dead = report(db, world({ workers: [wk("exited")] }));
     expect(dead).toMatchObject({ recommendation: "RESTART_WORKER_ON_SAME_TASK", binding: { taskId: "task_1", dispatchId: "ctx_1" } });
     expect(dead.next.join("\n")).toContain("--retry-of ctx_1");
