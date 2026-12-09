@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.9 - 2026-12-09
+
+- Add pre-registered experiment tooling (#17): `learn experiment-register|experiment-result|experiment-analyze` seal hypothesis, primary metric, minimum improvement, non-regression criteria, planned pairs, pinned SHAs/fixtures/models/seed and budget approval before results; record immutable per-pair outcomes (order, failures, timeouts, null-as-unknown metrics, safety counts); and report completion including failures, a seeded bootstrap interval and a verdict. Verdicts never promote; unknown safety is never safe; unapproved live-agent budgets and extending past the plan are refused. Contract replay is labeled as not agent execution.
+- Add the improvement-hypothesis lifecycle (#18): `learn hypothesis-propose|advance|measure|show` with stable deduplicated ids, append-only history, verdict-gated transitions, exact-head invalidation on re-evaluation, a recorded (not verified) human decision from a non-proposer for approval/adoption, and post-adoption cohort measurement against the declared baseline version with sample sizes and confounders, flagging `validated` or `rollback-needed` without rolling anything back. Both are tooling only: no experiment was run and no hypothesis went through a real cycle, so #17 and #18 stay open for the paired live run and a real evidence-originated cycle.
+
 ## 0.5.8 - 2026-12-09
 
 - Add `learn usage --input FILE` and a `usage` section in `learn report`: immutable, bounded, receipt-backed usage facts (role, provider, model, tokens, cost kind) for registered runs in the existing learning database. Unknown stays `null`; billed and estimated dollars are separate; subscription and unknown-cost records cannot carry dollars, so subscription usage is never priced; unregistered runs, free text, conflicts and more than 200 records per run are refused; coverage shows runs without usage as unknown. Visibility only: it authorizes no spend or model change. First slice of #32: simulated records only. Nothing collects usage from Orca or providers automatically yet, so no live fleet demonstration, no gate/review/queue duration breakdown, no baseline/candidate comparison, no native panel and no installed-version correlation beyond existing cohorts were done, and #32 stays open.

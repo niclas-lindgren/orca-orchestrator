@@ -34,7 +34,14 @@ export function openLearningDb(repoRoot, { busyMs = 5000 } = {}) {
       repo TEXT NOT NULL, run_id TEXT NOT NULL, issue INTEGER NOT NULL, role TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
       source TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, cost_kind TEXT NOT NULL,
       receipt_digest TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repo, run_id, receipt_digest));`);
+      PRIMARY KEY (repo, run_id, receipt_digest));
+      CREATE TABLE IF NOT EXISTS experiments (repo TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (repo, id));
+      CREATE TABLE IF NOT EXISTS experiment_results (repo TEXT NOT NULL, experiment_id TEXT NOT NULL, pair_id TEXT NOT NULL, payload TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (repo, experiment_id, pair_id));
+      CREATE TABLE IF NOT EXISTS hypotheses (repo TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (repo, id));
+      CREATE TABLE IF NOT EXISTS hypothesis_events (seq INTEGER PRIMARY KEY, repo TEXT NOT NULL, id TEXT NOT NULL, from_state TEXT, to_state TEXT NOT NULL,
+      actor TEXT NOT NULL, reference TEXT, note TEXT, at INTEGER NOT NULL);`);
     const columns = db.prepare("PRAGMA table_info(findings)").all();
     if (!columns.some((c) => c.name === "disposition"))
       db.exec("ALTER TABLE findings ADD COLUMN disposition TEXT NOT NULL DEFAULT 'unspecified'");

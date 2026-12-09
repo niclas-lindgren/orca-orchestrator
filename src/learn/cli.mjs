@@ -6,6 +6,7 @@ import { openLearningDb } from "./storage.mjs";
 import { registerLearningRun, validateRunContext, telemetryReport } from "./telemetry.mjs";
 export { openLearningDb } from "./storage.mjs";
 import { recordUsage, usageReport, validateUsage } from "./usage.mjs";
+import { LIFECYCLE_COMMANDS, runLifecycle } from "./lifecycle-cli.mjs";
 import { createImprovementPacket } from "./packet.mjs";
 
 const OUTCOMES = new Set(["merged", "blocked", "failed", "abandoned"]);
@@ -192,6 +193,7 @@ function flagsFrom(args, keys) {
 
 export function runLearn(argv, { repoRoot }) {
   const [command, ...rest] = argv;
+  if (LIFECYCLE_COMMANDS.includes(command)) return runLifecycle(argv, { repoRoot });
   if (!["start", "record", "usage", "report", "propose", "packet"].includes(command))
     return invalid("usage: learn <start --input file|record --input file|usage --input file|report|propose [--min-occurrences N]|packet --id category:key [--min-occurrences N]>");
   const parsed = flagsFrom(rest, ["start", "record", "usage"].includes(command) ? ["--input"] :
