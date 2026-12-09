@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.4 - 2026-12-09
+
+- Add read-only `orca fleet-preflight --issues N,M [--expect-plan-id ID]` and revision-checked `orca fleet-control --action status|pause|resume --expect-revision N --by NAME` (Pi and Claude adapters). Preflight reports per-issue dependencies, in-wave ordering, fresh-start eligibility, a three-issue wave cap and a stable plan id so a stale client view is detected; it never authorizes. Control pauses or resumes only new dispatch through the existing `PAUSED` file, refuses stale revisions and a concurrent writer, appends a receipt log, reports out-of-band changes as inconsistent, and states that no worker is stopped, deleted, merged, started or retried. First slice of #29: no native panel, no explicit start operation (claim/dispatch stay as they are), founder approval remains the existing `auth-check`/`founder-resume` flow (#6 untouched), and only simulated tests cover it.
+
 ## 0.5.3 - 2026-12-09
 
 - Add fenced, non-blocking resource grants in guard state (`auto resource-acquire|check|release|adopt|reclaim|status`, Pi and Claude adapters) for the shared review-browser slot and expensive gate/install operations. A grant binds exact issue/owner/run/dispatch/host/operation to a monotonic fence token and requires a live lease to acquire; double grants and stale or mismatched releases are refused; adoption moves grants to the adopting run under a new token; a timeout or lapsed lease never releases, and reclaim without the holder happens only when the holder run provably no longer exists (otherwise `OWNERSHIP_UNCERTAIN`). Acquire never waits, so grants cannot deadlock. First slice of #28: no native Orca resource primitive was verified (guard state used), `orca review-*` and gate commands do not yet enforce the grant, cross-process contention relies on SQLite `BEGIN IMMEDIATE` and is covered only by simulated/same-process tests, and live multi-coordinator proof plus independent exact-head review remain open.

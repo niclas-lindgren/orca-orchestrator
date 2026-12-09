@@ -133,6 +133,7 @@ existing worktree. `orca resume-report` reads the lease store, Git, GitHub and `
 which case applies; `orca next-action --issue N` reduces that to one typed, read-only operation
 (`STOP` on any uncertainty, never a merge operation) that each mutating call still re-verifies.
 `auto resource-acquire/check/release/adopt/reclaim/status` hold fenced, non-blocking grants for the review browser slot and expensive gates (no timeout release; reclaim only on proof the holder is gone).
+`orca fleet-preflight` (read-only, advisory wave eligibility with a plan id) and `orca fleet-control` (revision-checked pause/resume of new dispatch; stops no worker) give operators and a future panel the same controls.
 `orca supervise` is a single-shot, host-side renewal for a timer: it extends a lease only for verified live custody within a ceiling, and never revives, adopts, unbinds or infers exit from silence. Pi and Claude expose
 allowlisted installed-package guard adapters, issue leases bind durably to native run/task/dispatch
 receipts, and consumer repositories no longer need orchestration npm scripts or a package dependency.

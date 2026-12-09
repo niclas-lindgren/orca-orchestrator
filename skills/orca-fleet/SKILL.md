@@ -49,6 +49,8 @@ Read the shared [learning retrospective contract](../orca-flow/references/learni
 
 Before selecting or claiming issues:
 
+0. For an explicit wave, run `GUARD orca fleet-preflight --issues N,M` (read-only; at most three issues). It reports dependencies, in-wave ordering, fresh-start eligibility and a `planId`; re-run with `--expect-plan-id` before claiming to detect a stale view. It is advisory and never authorization: claim, `auth-check`, review and merge gates still apply. To stop new dispatch use `GUARD orca fleet-control --action status`, then `--action pause|resume --expect-revision REV --by NAME`; a stale revision is refused. Pausing stops no worker and deletes nothing, and resuming starts or retries nothing. Stop or hand over a worker only through native Orca and `auto handover`.
+
 1. Confirm clean coordinator checkout and read repository instructions plus `orca.config.json`.
 2. Confirm `gh auth status`.
 3. Confirm native Orca is reachable with `"$ORCA" status --json` and read the full orchestration skill.

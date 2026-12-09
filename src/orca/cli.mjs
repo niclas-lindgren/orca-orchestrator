@@ -6,6 +6,8 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
+//   orca fleet-control --action pause|resume|status [--expect-revision n --by name --reason text]   pause NEW dispatch only; stops no worker
 //   orca supervise --issue <n> --owner <o> --run <id> [--ttl-min m]   single-shot host-side renewal for verified live custody only
 //   orca next-action --issue <n>   read-only: typed next permissible operation (STOP on any uncertainty)
 //   orca launch-check --issue <n> [--worktree <selector>]   read-only ALLOW/BLOCK verdict required before every worker-start
@@ -23,6 +25,7 @@ import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
 import { supervise } from "./supervise.mjs";
+import { control, preflight } from "./fleet-control.mjs";
 import { launchCheck } from "./launch-check.mjs";
 import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
 
@@ -64,6 +67,15 @@ export function parseArgs(argv) {
       ...(command === "review-delete" && flags["project-id"] ? { projectId: flags["project-id"] } : {}),
     };
   }
+  if (command === "fleet-preflight") {
+    const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
+    if (!issues.length) return { error: "--issues must list comma-separated issue numbers" };
+    return { command, issues, ...(flags["expect-plan-id"] ? { expectPlanId: flags["expect-plan-id"] } : {}) };
+  }
+  if (command === "fleet-control") {
+    if (!flags.action) return { error: "--action is required" };
+    return { command, action: flags.action, by: flags.by, reason: flags.reason, expectRevision: flags["expect-revision"] === undefined ? undefined : Number(flags["expect-revision"]) };
+  }
   if (command === "supervise") {
     const n = Number(flags.issue);
     const ttl = flags["ttl-min"] === undefined ? undefined : Number(flags["ttl-min"]);
@@ -101,6 +113,19 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     } finally {
       db.close();
     }
+  }
+  if (command === "fleet-preflight") {
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const receipt = preflight({ repoRoot, stateDir: defaultStateDir(repoRoot), issues: parsed.issues, db, exec, now: now(), expectPlanId: parsed.expectPlanId });
+      return { code: receipt.ok ? 0 : 2, result: receipt };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "fleet-control") {
+    const receipt = control({ stateDir: defaultStateDir(repoRoot), action: parsed.action, expectRevision: parsed.expectRevision, by: parsed.by, reason: parsed.reason ?? null, now: now() });
+    return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
   }
   if (command === "supervise") {
     // Single-shot: renews at most once and only for verified live custody. A timer on the execution host calls it.
