@@ -32,7 +32,7 @@ import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
-import { finalizeRuns } from "../learn/finalize.mjs";
+import { finalizeRuns, registerExistingRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
@@ -48,7 +48,7 @@ import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, r
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (["tick", "status", "review-open", "review-check", "pilot-report"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
+  if (["tick", "status", "review-open", "review-check", "pilot-report", "register-existing-runs"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) {
     const key = rest[i];
@@ -266,6 +266,15 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "fleet-control") {
     const receipt = control({ stateDir: defaultStateDir(repoRoot), action: parsed.action, expectRevision: parsed.expectRevision, by: parsed.by, reason: parsed.reason ?? null, now: now() });
     return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
+  }
+  if (command === "register-existing-runs") {
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const receipt = registerExistingRuns({ repoRoot, stateDb: db });
+      return { code: receipt.ok ? 0 : 1, result: receipt };
+    } finally {
+      db.close();
+    }
   }
   if (command === "pilot-report") {
     const stateDir = defaultStateDir(repoRoot);

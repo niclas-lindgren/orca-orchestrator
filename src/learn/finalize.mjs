@@ -100,3 +100,29 @@ export function finalizeRuns({ repoRoot, stateDb, issue, exec = defaultExec, cap
     captureComplete: !incomplete, retainEvidence: incomplete,
   };
 }
+
+/**
+ * Register guard runs that were claimed before automatic registration existed (or through another path).
+ * The guard's own run table is the authority for identity; the package version those runs executed under
+ * is unknowable, so it is recorded as "unknown" rather than guessed. Idempotent and evidence-only.
+ */
+export function registerExistingRuns({ repoRoot, stateDb, openLearning = openLearningDb }) {
+  let learning;
+  try { learning = openLearning(repoRoot); } catch { return { ok: false, code: "LEARNING_UNAVAILABLE" }; }
+  try {
+    const repo = repoSlug();
+    const registered = new Set(learning.prepare("SELECT run_id FROM learning_runs WHERE repo = ?").all(repo).map((r) => r.run_id));
+    const runs = stateDb.prepare("SELECT issue, run_id FROM runs WHERE run_id IS NOT NULL ORDER BY issue").all();
+    const added = [];
+    const skipped = [];
+    const insert = learning.prepare("INSERT INTO learning_runs(repo,run_id,issue,package_version,workflow,review_mode) VALUES(?,?,?,?,?,?)");
+    for (const r of runs) {
+      if (registered.has(r.run_id)) continue;
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(r.run_id)) { skipped.push({ issue: r.issue, reason: "run id is not a valid stable id" }); continue; }
+      insert.run(repo, r.run_id, r.issue, "unknown", "unknown", "unknown");
+      added.push({ issue: r.issue, runId: r.run_id });
+    }
+    return { ok: true, authorizes: false, added, skipped, alreadyRegistered: registered.size,
+      note: "Backfilled from the guard run table with package version unknown. Only each issue's current run is known; earlier runs and receipts that were never recorded cannot be recovered. Run finalize-learning next to capture verified outcomes." };
+  } catch { return { ok: false, code: "REGISTER_FAILED" }; } finally { try { learning.close(); } catch { /* best effort */ } }
+}

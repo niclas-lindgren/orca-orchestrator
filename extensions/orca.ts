@@ -25,7 +25,7 @@ const ALLOWED = {
     "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget", "retrospective",
     "resource-acquire", "resource-check", "resource-release", "resource-adopt", "resource-reclaim", "resource-status", "checkpoint-write", "checkpoint-read",
   ]),
-  orca: new Set(["verify-head", "resume-report", "next-action", "supervise", "supervise-unit", "pilot-report", "fleet-preflight", "fleet-control", "fleet-start", "preflight", "review-authorize", "merge", "admission", "checkpoint-reconcile", "finalize-learning", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
+  orca: new Set(["verify-head", "resume-report", "next-action", "supervise", "supervise-unit", "pilot-report", "register-existing-runs", "fleet-preflight", "fleet-control", "fleet-start", "preflight", "review-authorize", "merge", "admission", "checkpoint-reconcile", "finalize-learning", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
 } as const;
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };

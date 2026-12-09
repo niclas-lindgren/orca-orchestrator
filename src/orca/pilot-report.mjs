@@ -8,6 +8,7 @@ import { analyzeExperiment } from "../learn/experiment.mjs";
 import { openLearningDb } from "../learn/storage.mjs";
 import { admissionLogFile } from "./admission.mjs";
 
+const PKG_VERSION = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 export const PILOT_TERMINAL_RUNS = 20;
 export const PILOT_COVERAGE = 0.95;
 
@@ -27,8 +28,12 @@ export function pilotReport({ repoRoot, stateDir, stateDb, now = Date.now() }) {
     const registered = q("SELECT COUNT(*) AS n FROM learning_runs WHERE repo = ?")?.n ?? 0;
     const observed = q("SELECT COUNT(*) AS n FROM learning_runs r JOIN observations o ON o.repo = r.repo AND o.run_id = r.run_id AND o.issue = r.issue WHERE r.repo = ?")?.n ?? 0;
     const coverage = registered ? observed / registered : null;
-    items.push(item("run-registration", "Issue-runs are registered at claim", registered > 0 ? "done" : "missing", `${registered} registered run(s)`,
-      "Claim an issue through the installed CLI or adapter (`auto claim`, or `orca fleet-start`); nothing else is needed."));
+    const guardRuns = safe(() => stateDb.prepare("SELECT run_id FROM runs WHERE run_id IS NOT NULL").all().map((r) => r.run_id), []);
+    const known = new Set(safe(() => learning.prepare("SELECT run_id FROM learning_runs WHERE repo = ?").all(repo).map((r) => r.run_id), []));
+    const unregistered = guardRuns.filter((id) => !known.has(id)).length;
+    items.push(item("run-registration", "Issue-runs are registered at claim", registered > 0 && unregistered === 0 ? "done" : registered > 0 ? "partial" : "missing",
+      `${registered} registered; ${guardRuns.length} guard run(s) in the lease store, ${unregistered} not registered (claimed before this package version registered runs, or through another path)`,
+      unregistered ? "Run `GUARD orca register-existing-runs` to backfill them with an unknown package version, then `GUARD orca finalize-learning`. New claims register automatically." : "Claim an issue through the installed CLI or adapter (`auto claim`, or `orca fleet-start`); nothing else is needed."));
     const coverageMet = observed >= PILOT_TERMINAL_RUNS && coverage >= PILOT_COVERAGE;
     items.push(item("terminal-coverage", `At least ${PILOT_TERMINAL_RUNS} terminal runs with >=${PILOT_COVERAGE * 100}% observation coverage`,
       coverageMet ? "done" : observed > 0 ? "partial" : "missing",
@@ -73,7 +78,7 @@ export function pilotReport({ repoRoot, stateDir, stateDb, now = Date.now() }) {
   const ops = Object.fromEntries(receipts.map((r) => [r.op, r.n]));
   items.push(item("delivery-receipts", "Exact-head verification and review authorization were recorded", ops.verify && ops["review-authorize"] ? "done" : ops.verify || ops["review-authorize"] ? "partial" : "missing",
     `verify ${ops.verify ?? 0}, review-authorize ${ops["review-authorize"] ?? 0}, merge ${ops.merge ?? 0}`,
-    "Run `orca verify-head` on a PR head and record its review with `orca review-authorize`. `orca merge` stays off unless `delivery.mergeEnabled` is set."));
+    "A verify receipt is written only when `orca verify-head` SUCCEEDS on version 0.5.12 or later (a failed, timed-out or out-of-memory gate records nothing, and earlier runs cannot be backfilled). Re-run it on the PR head when the host is idle, then record the review with `orca review-authorize`. `orca merge` stays off unless `delivery.mergeEnabled` is set."));
   const fleetLog = existsSync(join(stateDir, "fleet-control.log"));
   items.push(item("fleet-control", "Dispatch pause/resume was exercised", fleetLog ? "done" : "missing", fleetLog ? "control receipts exist" : "no control receipt",
     "Run `GUARD orca fleet-control --action status`, then pause and resume once with the printed revision."));
@@ -84,6 +89,7 @@ export function pilotReport({ repoRoot, stateDir, stateDb, now = Date.now() }) {
     pilotSuccessClaimable: items.find((i) => i.id === "terminal-coverage")?.status === "done",
     items,
     nextSteps: items.filter((i) => i.status !== "done").map((i) => ({ id: i.id, how: i.how })),
+    installedVersion: PKG_VERSION,
     note: "Evidence status only. A done item means evidence exists, not that a change is an improvement; this report starts nothing and authorizes nothing. The pilot-success claim needs the terminal-coverage item, and an experiment needs an operator-approved budget.",
   };
 }

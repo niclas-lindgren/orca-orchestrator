@@ -105,3 +105,36 @@ describe("orca-pilot skill", () => {
     expect(skill).toMatch(/pilotSuccessClaimable/);
   });
 });
+
+import { finalizeRuns, registerExistingRuns } from "../src/learn/finalize.mjs";
+import { captureRetrospective } from "../src/learn/retrospective.mjs";
+
+describe("backfilling runs claimed before automatic registration", () => {
+  let root: string; let state: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), "orca-backfill-")); state = join(root, ".state"); setActiveConfig(normalizeConfig({ repo, stateDir: ".state" }, { repoRoot: root })); mkdirSync(state, { recursive: true }); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const HEAD = "a".repeat(40);
+
+  it("explains the gap, backfills with an unknown version, is idempotent, and lets verified merges finalize", () => {
+    const db = openState(join(state, "state.db"));
+    try {
+      claimIssue(db, { issue: 1328, owner: "o", runId: "run-1328", now: 1 });
+      claimIssue(db, { issue: 7, owner: "o", runId: "run 7 bad id", now: 1 });
+      const before = pilotReport({ repoRoot: root, stateDir: state, stateDb: db });
+      expect(before.items.find((i: { id: string }) => i.id === "run-registration")).toMatchObject({ status: "missing", detail: expect.stringContaining("2 guard run(s) in the lease store, 2 not registered") });
+      expect(before.nextSteps.find((s: { id: string }) => s.id === "run-registration").how).toMatch(/register-existing-runs/);
+      const added = registerExistingRuns({ repoRoot: root, stateDb: db });
+      expect(added).toMatchObject({ ok: true, authorizes: false, added: [{ issue: 1328, runId: "run-1328" }], skipped: [{ issue: 7 }] });
+      expect(registerExistingRuns({ repoRoot: root, stateDb: db })).toMatchObject({ ok: true, added: [], alreadyRegistered: 1 });
+      const l = openLearningDb(root);
+      try { expect(l.prepare("SELECT package_version, workflow FROM learning_runs").all()).toEqual([{ package_version: "unknown", workflow: "unknown" }]); } finally { l.close(); }
+      expect(pilotReport({ repoRoot: root, stateDir: state, stateDb: db }).items.find((i: { id: string }) => i.id === "run-registration")).toMatchObject({ status: "partial" });
+      const exec = ((c: string, a: string[]) => {
+        if (a[0] === "pr") return { status: 0, stdout: JSON.stringify([{ number: 5, headRefOid: HEAD }]), stderr: "" };
+        return { status: 0, stdout: JSON.stringify({ number: 5, merged: true, state: "closed", head: { sha: HEAD }, base: { ref: "main", repo: { full_name: repo } }, merge_commit_sha: "b".repeat(40) }), stderr: "" };
+      }) as never;
+      const out = finalizeRuns({ repoRoot: root, stateDb: db, exec, capture: (i: unknown, o: object) => captureRetrospective(i, { ...o, exec }) });
+      expect(out.runs).toMatchObject([{ runId: "run-1328", status: "FINALIZED", outcome: "merged" }]);
+    } finally { db.close(); }
+  });
+});

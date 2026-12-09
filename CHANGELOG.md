@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.15 - 2026-12-09
+
+- Fix the pilot report's blind spot reported from a real repository: guard runs claimed before automatic registration existed (or through another path) were invisible, so `run-registration` read 0 while the lease store held real runs. The report now shows how many guard runs exist and how many are unregistered, and shows the installed package version. Add `orca register-existing-runs` to backfill those runs from the lease store with package version `unknown` (nothing else is invented), after which `orca finalize-learning` can capture their verified merged or failed outcomes. Clarify that verify receipts are written only by a successful `orca verify-head` on 0.5.12 or later; a failed, timed-out or out-of-memory gate records nothing and earlier runs cannot be backfilled.
+
 ## 0.5.14 - 2026-12-09
 
 - Add read-only `orca pilot-report` (Pi and Claude adapters) and the `orca-pilot` skill so an operator no longer has to remember the evidence-gathering checklist. The report reads durable state only and lists ten evidence items (run registration, terminal coverage against at least 20 runs at 95%, usage, experiment, hypothesis cycle, admission, recovery, resource custody, delivery receipts, fleet control) as done, partial or missing, each with its exact next step; `pilotSuccessClaimable` is true only when the terminal-coverage bar is met. It never creates a learning database, starts anything or authorizes anything. The skill performs only safe read-only steps itself, guides real delivery work without fabricating runs, and stops for the operator on budgets, human decisions and usage receipts.
