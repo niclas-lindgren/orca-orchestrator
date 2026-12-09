@@ -149,3 +149,7 @@ knowledge here is `CANDIDATE_ONLY`, not validated trusted instructions. Confirm
 current applicability and receipts; proposed, disputed or stale lessons never
 silently alter policy. Versioned validated knowledge indexing/expiry belongs to
 #16/#18. Synthetic tests are not the required real flow/fleet pilot evidence.
+
+## Automatic outcome backstop
+
+The guard registers each issue-run at claim and `GUARD orca finalize-learning` (run on every dispatcher wake and before `orca cleanup` teardown) records a verified merged or guard-failed outcome from GitHub/guard receipts if no terminal observation exists. It adds no findings or measurements, so still submit the semantic retrospective above; the backstop only keeps verified outcomes from being lost when a coordinator forgets or dies. Never wait on it, and never treat it as authority.

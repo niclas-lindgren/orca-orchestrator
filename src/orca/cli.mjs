@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca finalize-learning [--issue n]   deterministic, idempotent outcome capture from GitHub/guard receipts (also runs before cleanup)
 //   orca checkpoint-reconcile --issue <n>   read-only verdict on a stored checkpoint vs Git, Task and dispatch; restarts nothing
 //   orca admission --kind worker|gate|install [--issue n --min-mem-mb m]   read-only measured host admission: ADMIT (exit 0), QUEUE (3), REFUSE (1)
 //   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
@@ -27,6 +28,7 @@ import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
+import { finalizeRuns } from "../learn/finalize.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight } from "./fleet-control.mjs";
@@ -54,7 +56,11 @@ export function parseArgs(argv) {
     if (!Number.isInteger(n) || n <= 0) return { error: "--issue must be a positive integer" };
     return { command, issue: n, ...(flags.worktree ? { worktree: flags.worktree } : {}) };
   }
-  if (command === "cleanup" || command === "resume-report" || command === "next-action" || command === "checkpoint-reconcile") {
+  if (command === "finalize-learning") {
+    const n = flags.issue === undefined ? undefined : Number(flags.issue);
+    return n === undefined || (Number.isInteger(n) && n > 0) ? { command, ...(n === undefined ? {} : { issue: n }) } : { error: "--issue must be a positive integer" };
+  }
+  if (command === "cleanup" || command === "resume-report" || command === "next-action" || command === "checkpoint-reconcile" || command === "finalize-learning") {
     const n = Number(flags.issue);
     return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
   }
@@ -188,9 +194,26 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
       db.close();
     }
   }
+  if (command === "finalize-learning") {
+    // Deterministic outcome capture from GitHub/guard receipts; idempotent, never authority.
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const receipt = finalizeRuns({ repoRoot, stateDb: db, issue: parsed.issue, exec });
+      return { code: receipt.ok ? 0 : 1, result: receipt };
+    } finally {
+      db.close();
+    }
+  }
   if (command === "cleanup") {
+    // Capture the verified outcome BEFORE teardown. A failure to capture never blocks an authorized
+    // cleanup unless nothing durable exists to retry from; then the evidence is retained.
+    let learning;
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try { learning = finalizeRuns({ repoRoot, stateDb: db, issue: parsed.issue, exec }); } catch { learning = { ok: false, code: "FINALIZE_FAILED", captureComplete: false, retainEvidence: true, runs: [] }; } finally { db.close(); }
+    const notDurable = learning.runs?.some((r) => r.status === "CAPTURE_INCOMPLETE" && !r.retryFile);
+    if (notDurable) return { code: 1, result: { ok: false, code: "LEARNING_NOT_DURABLE", detail: "outcome capture left no durable retry record; evidence is retained, fix learning storage and retry", learning } };
     const receipt = cleanupIssue({ repoRoot, issue: parsed.issue, exec });
-    return { code: receipt.ok ? 0 : 1, result: receipt };
+    return { code: receipt.ok ? 0 : 1, result: { ...receipt, learning: { ok: learning.ok, captureComplete: learning.captureComplete, coverage: learning.coverage ?? null, code: learning.code ?? null } } };
   }
   if (command.startsWith("review-")) {
     const base = { repoRoot, exec };

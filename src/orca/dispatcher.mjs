@@ -17,6 +17,7 @@ import { AUTO_COMMAND } from "../paths.mjs";
 import { isPaused, openState } from "../auto/state.mjs";
 import { buildDispatchPlan, dispatch, leaseHeldBy } from "./adapter.mjs";
 import { nativeNext, workerIsIn, worktreeWorkerStatus } from "./workers.mjs";
+import { finalizeRuns } from "../learn/finalize.mjs";
 import { DEFAULT_LIMITS, admit, readHost } from "./admission.mjs";
 import { resolveIssueWorktree } from "../auto/worktrees.mjs";
 
@@ -354,11 +355,13 @@ function buildStatusView({ at, outcome, recon, dispatched, skipped, errors, conf
  * One wake. Returns the report it also writes to `.local/auto/dispatcher/status.json`.
  * @param {{ repoRoot: string, stateDir: string, exec?: Exec, now?: () => number, newRunId?: () => string }} options
  */
-export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, newRunId = randomUUID, readHostFn = readHost }) {
+export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, newRunId = randomUUID, readHostFn = readHost, finalize = finalizeRuns }) {
   const at = now();
   const { config, problem } = loadConfig(stateDir);
+  // Learning capture is evidence only; its notes trail the real dispatch errors.
+  const learningNotes = [];
   const finish = (outcome, extra = {}) => {
-    const view = buildStatusView({ at, outcome, recon: extra.recon, dispatched: extra.dispatched ?? [], skipped: extra.skipped ?? [], errors: extra.errors ?? [], config });
+    const view = buildStatusView({ at, outcome, recon: extra.recon, dispatched: extra.dispatched ?? [], skipped: extra.skipped ?? [], errors: [...(extra.errors ?? []), ...learningNotes], config });
     try {
       writeAtomic(statusFile(stateDir), `${JSON.stringify(view)}\n`);
     } catch {
@@ -390,6 +393,17 @@ export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, n
       execJson(exec, auto[0], [...auto.slice(1), "release", "--issue", String(orphan.issue), "--owner", orphan.owner, "--run", orphan.run_id], repoRoot);
     }
 
+    // Automatic, idempotent outcome capture for finished issue-runs. Evidence only: a failure is reported
+    // and never changes dispatch, leases or any gate.
+    if (config.learningFinalize !== false) {
+      try {
+        const db = openState(join(stateDir, "state.db"));
+        try {
+          const learned = finalize({ repoRoot, stateDb: db, exec });
+          if (!learned.ok) learningNotes.push(`learning finalize incomplete: ${learned.code ?? "see runs"}`);
+        } finally { db.close(); }
+      } catch { learningNotes.push("learning finalize unavailable"); }
+    }
     if (!recon.reliable || renewalFailed) return finish("RECONCILE_UNRELIABLE", { recon, errors });
     if (isPaused(stateDir)) return finish("PAUSED", { recon, errors });
     if (!insideWindow(at, config.window)) return finish("OUTSIDE_WINDOW", { recon, errors });

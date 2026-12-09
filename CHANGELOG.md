@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.7 - 2026-12-09
+
+- Adopt draft PR #13 (local telemetry, run registration, provenance and observation coverage) by merging its head `ab2041b` into current main (reviewed for drift and safety by conflict resolution and the full suite, not by an independent reviewer) and resolving drift: unified storage with the shared retrospective, one `openLearningDb` (5 s busy wait for explicit learning commands, 250 ms for best-effort telemetry), a `withinTransaction`-safe run-conflict check, and one disposition vocabulary (confirmed, fixed, open, disputed, retracted, downgraded, unspecified) with disputed and retracted findings excluded from recurrence. Its original entries follow.
+  - Add explicit `learn start` run registration with installed package version, workflow and review mode; report registered-run observation coverage, unknown provenance, outcome cohorts and sample counts for measured delegation metrics.
+  - Add opt-in, repository-local guard-command telemetry (`learning.captureCommands`), capped at 10,000 retained events per repository. Capture only allowlisted command/result metadata and measured durations; preserve guard receipts and exit codes even when telemetry persistence fails. Successful claim/adopt receipts register unknown-mode runs automatically.
+  - Add optional review finding dispositions. Retractions remain visible in disposition totals but are excluded from recurrence proposals and packets; downgraded findings use their reported final severity. Migrate legacy rows as `unspecified` without rewriting immutable evidence.
+  - Document privacy boundaries, incomplete capture, explicit browser correlation and measured rather than inferred delegation outcomes. No raw transcripts, command output, central telemetry or automatic policy changes.
+- Register issue-runs automatically on every successful `auto claim` (id, issue and installed version only; independent of `captureCommands`; adoption does not register a second run).
+- Add `orca finalize-learning [--issue N]`: deterministic, idempotent outcome capture for registered unobserved runs from a single merged PR (re-verified by the shared capture) or a guard-FAILED run; PARKED/EXPIRED/COMPLETE-without-merge, ambiguous, unreadable, superseded and uncorrelated runs stay unknown. Run it on every dispatcher wake (`learningFinalize: false` disables) and before teardown inside `orca cleanup`, which refuses only when no durable retry record exists. Evidence only: it never changes authority, leases, reviews or merges. Part of #16: no live pilot of at least 20 terminal runs, no coverage figure, no token/cost attribution, no versioned knowledge-record schema and no independent exact-head review yet, so #16 stays open.
+
 ## 0.5.6 - 2026-12-09
 
 - Add durable worker continuation checkpoints outside tracked product files: `auto checkpoint-write|checkpoint-read` and read-only `orca checkpoint-reconcile --issue N` (Pi and Claude adapters). Writes need the live lease holder, the exact confirmed active dispatch and bound Task (a provisional binding or superseded dispatch is refused) and an optional `--expect-seq` against stale writers; the guard measures head, branch and dirty paths itself, allowlists and bounds fields (16 KB), rejects credential-looking content, and stores atomically with a sha256 integrity check. Reconciliation compares Git ancestry/dirty state, Task, dispatch, pending question, external operation, held resources and validated head, returning `SAFE_TO_CONTINUE`, `RECONCILE_FIRST` or `DO_NOT_REUSE` plus what to preserve; it restarts and sends nothing and never treats a file as completion or predecessor exit. Extends the conditional TASK.md protocol in `worker-continuation.md`. First slice of #31: simulated tests with real Git worktrees only; no live abrupt-exit recovery with a fresh agent session, no native pending-question/task state cross-check, and no skill-level automatic write wiring were done, so #31 stays open.
@@ -107,6 +117,7 @@
 - Share resume guidance across flow and fleet, preserving existing branches/edits, native Run/Task lineage, liveness proof, same-Task retries, successful-task follow-ups, authority and exact-head review safeguards. Clarify that retries retain their Task spec and receive continuation context through native messaging.
 - Fix automatic resume to use the discovered native worktree path and refuse missing/unreadable placement before adoption. Retry dispatches no longer create an unrelated native Run.
 - Add regression coverage for resume guidance, non-legacy worktree placement, failed discovery and retry lineage.
+
 
 ## 0.4.3 - 2026-11-25
 
