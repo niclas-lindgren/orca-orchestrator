@@ -14,9 +14,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AUTO_COMMAND } from "../paths.mjs";
-import { isPaused } from "../auto/state.mjs";
+import { isPaused, openState } from "../auto/state.mjs";
 import { buildDispatchPlan, dispatch, leaseHeldBy } from "./adapter.mjs";
 import { nativeNext, workerIsIn, worktreeWorkerStatus } from "./workers.mjs";
+import { DEFAULT_LIMITS, admit, readHost } from "./admission.mjs";
 import { resolveIssueWorktree } from "../auto/worktrees.mjs";
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -33,6 +34,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   // present, so an operator must opt in explicitly.
   autoResume: false,
   autoResumeMaxRetries: 2,
+  // null = no host check. A number requires that much measured available memory (MB) before any new worker starts.
+  minAvailableMemMb: null,
 });
 
 const STALE_LOCK_MS = 10 * 60_000;
@@ -351,7 +354,7 @@ function buildStatusView({ at, outcome, recon, dispatched, skipped, errors, conf
  * One wake. Returns the report it also writes to `.local/auto/dispatcher/status.json`.
  * @param {{ repoRoot: string, stateDir: string, exec?: Exec, now?: () => number, newRunId?: () => string }} options
  */
-export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, newRunId = randomUUID }) {
+export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, newRunId = randomUUID, readHostFn = readHost }) {
   const at = now();
   const { config, problem } = loadConfig(stateDir);
   const finish = (outcome, extra = {}) => {
@@ -390,6 +393,16 @@ export function tick({ repoRoot, stateDir, exec = defaultExec, now = Date.now, n
     if (!recon.reliable || renewalFailed) return finish("RECONCILE_UNRELIABLE", { recon, errors });
     if (isPaused(stateDir)) return finish("PAUSED", { recon, errors });
     if (!insideWindow(at, config.window)) return finish("OUTSIDE_WINDOW", { recon, errors });
+    // Opt-in measured admission: a constrained host queues new work; it never stops running workers.
+    if (Number.isFinite(config.minAvailableMemMb)) {
+      const db = openState(join(stateDir, "state.db"));
+      try {
+        const verdict = admit({ stateDir, db, kind: "worker", limits: { ...DEFAULT_LIMITS, worker: { minAvailableMb: config.minAvailableMemMb } }, host: readHostFn(), now: at });
+        if (verdict.decision !== "ADMIT") return finish("HOST_CONSTRAINED", { recon, errors: [...errors, ...verdict.reasons.map((r) => `admission ${verdict.decision}: ${r}`)] });
+      } finally {
+        db.close();
+      }
+    }
     const day = zonedParts(at, config.window.timeZone).day;
     if (readAttempts(stateDir, day) >= config.dailyStartBudget) return finish("BUDGET_EXHAUSTED", { recon, errors });
     // Ambiguous records and unexpired orphan claims occupy capacity: fail closed.

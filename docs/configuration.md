@@ -37,6 +37,7 @@ The single-shot dispatcher is disabled unless its own file enables it. Every key
 | `agent` | `claude` | Native Orca agent id for the worker. |
 | `leaseTtlMin` | `60` | Lease renewed for every live worker on each tick. |
 | `autoResume` | `false` | **Starts an agent without a person present.** When true, a dead worker whose issue has no pull request is resumed: the run is adopted under the dispatcher identity and native Orca retries the same Task in the existing worktree. |
+| `minAvailableMemMb` | `null` | Off by default. A number requires that much measured available memory (host or cgroup, Linux only) before any new worker starts; otherwise the tick reports `HOST_CONSTRAINED` with reasons and starts nothing. It never stops a running worker. An unmeasurable host also holds dispatch. |
 | `autoResumeMaxRetries` | `2` | Resume attempts recorded on the dispatch record. A restart does not reset them. |
 
 `autoResume` only acts when Orca proves the worker exited (`liveness: exited`). An `unverifiable` worker, an ambiguous record, an unreadable source or an adoption refusal is reported in `dispatcher/status.json` and never started.

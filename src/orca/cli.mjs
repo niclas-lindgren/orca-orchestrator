@@ -6,6 +6,7 @@
 // lease to be held by --owner/--run (`npm run auto -- claim` first), then starts
 // one supervised worker in the issue worktree. It prints one JSON document.
 //   orca resume-report --issue <n>   read-only: which resume/handover scenario applies and the commands for it
+//   orca admission --kind worker|gate|install [--issue n --min-mem-mb m]   read-only measured host admission: ADMIT (exit 0), QUEUE (3), REFUSE (1)
 //   orca fleet-preflight --issues 1,2 [--expect-plan-id id]   read-only wave eligibility; advisory, never authorization
 //   orca fleet-control --action pause|resume|status [--expect-revision n --by name --reason text]   pause NEW dispatch only; stops no worker
 //   orca supervise --issue <n> --owner <o> --run <id> [--ttl-min m]   single-shot host-side renewal for verified live custody only
@@ -25,6 +26,7 @@ import { cleanupIssue } from "./cleanup.mjs";
 import { resumeReport } from "./resume.mjs";
 import { nextAction } from "./next-action.mjs";
 import { supervise } from "./supervise.mjs";
+import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight } from "./fleet-control.mjs";
 import { launchCheck } from "./launch-check.mjs";
 import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
@@ -66,6 +68,16 @@ export function parseArgs(argv) {
       messageFile: flags["message-file"],
       ...(command === "review-delete" && flags["project-id"] ? { projectId: flags["project-id"] } : {}),
     };
+  }
+  if (command === "admission") {
+    if (!["worker", "gate", "install"].includes(flags.kind)) return { error: "--kind must be worker, gate or install" };
+    const mem = flags["min-mem-mb"] === undefined ? undefined : Number(flags["min-mem-mb"]);
+    const load = flags["max-load-per-cpu"] === undefined ? undefined : Number(flags["max-load-per-cpu"]);
+    if (mem !== undefined && !(mem > 0)) return { error: "--min-mem-mb must be positive" };
+    if (load !== undefined && !(load > 0)) return { error: "--max-load-per-cpu must be positive" };
+    const n = flags.issue === undefined ? null : Number(flags.issue);
+    if (n !== null && (!Number.isInteger(n) || n <= 0)) return { error: "--issue must be a positive integer" };
+    return { command, kind: flags.kind, issue: n, minMemMb: mem, maxLoadPerCpu: load };
   }
   if (command === "fleet-preflight") {
     const issues = String(flags.issues ?? "").split(",").filter(Boolean).map(Number);
@@ -110,6 +122,16 @@ export function main(argv, { repoRoot, exec = run, now = () => Date.now(), ownsL
     try {
       const report = resumeReport({ repoRoot, issue: parsed.issue, db, stateDir: defaultStateDir(repoRoot), exec, now: now() });
       return { code: 0, result: report };
+    } finally {
+      db.close();
+    }
+  }
+  if (command === "admission") {
+    const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
+    try {
+      const limits = { ...DEFAULT_LIMITS, ...(parsed.minMemMb ? { [parsed.kind]: { minAvailableMb: parsed.minMemMb } } : {}), ...(parsed.maxLoadPerCpu ? { maxLoadPerCpu: parsed.maxLoadPerCpu } : {}) };
+      const verdict = admit({ stateDir: defaultStateDir(repoRoot), db, kind: parsed.kind, issue: parsed.issue, limits, now: now() });
+      return { code: verdict.decision === "ADMIT" ? 0 : verdict.decision === "QUEUE" ? 3 : 1, result: verdict };
     } finally {
       db.close();
     }

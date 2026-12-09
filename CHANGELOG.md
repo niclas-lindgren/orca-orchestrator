@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.5 - 2026-12-09
+
+- Add read-only, Linux-only `orca admission --kind worker|gate|install [--issue N --min-mem-mb M --max-load-per-cpu L]` (Pi and Claude adapters): measured `/proc` memory, load and swap, a tighter cgroup v2 limit, and held `gate:*`/`install:*` resource grants yield `ADMIT`, `QUEUE` (reasons, holders, wait time from the first queued moment) or `REFUSE` (can never fit, unsupported platform, or unmeasurable host: fail closed). Add opt-in dispatcher `minAvailableMemMb` (default off) that reports `HOST_CONSTRAINED` instead of starting workers. It never stops, kills or throttles running work, never replaces the concurrency caps, grants, review or CI gates, and is not authority. First slice of #30: thresholds are conservative defaults, not benchmarks; no safe-concurrency/OOM/partial-install measurement on a disposable host, no consumer gate-wrapper verification and no native scheduling capability check were done, so #30 stays open.
+
 ## 0.5.4 - 2026-12-09
 
 - Add read-only `orca fleet-preflight --issues N,M [--expect-plan-id ID]` and revision-checked `orca fleet-control --action status|pause|resume --expect-revision N --by NAME` (Pi and Claude adapters). Preflight reports per-issue dependencies, in-wave ordering, fresh-start eligibility, a three-issue wave cap and a stable plan id so a stale client view is detected; it never authorizes. Control pauses or resumes only new dispatch through the existing `PAUSED` file, refuses stale revisions and a concurrent writer, appends a receipt log, reports out-of-band changes as inconsistent, and states that no worker is stopped, deleted, merged, started or retried. First slice of #29: no native panel, no explicit start operation (claim/dispatch stay as they are), founder approval remains the existing `auth-check`/`founder-resume` flow (#6 untouched), and only simulated tests cover it.
