@@ -11,6 +11,7 @@ import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handover
 import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
+import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource } from "./resources.mjs";
 import { runRetrospective } from "../learn/retrospective.mjs";
 
 export function parseFlags(argv) {
@@ -186,6 +187,36 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       const r = adoptRun(db, { ...who, fromRunId: flags["from-run"], ttlMs, now });
       if (r.ok) record.rewrite?.();
       return { code: r.ok ? 0 : 1, result: r };
+    }
+    if (command.startsWith("resource-")) {
+      // Fenced grants for the review browser slot and expensive gates; see resources.mjs. Never waits.
+      const allowed = {
+        "resource-acquire": ["resource", "issue", "owner", "run", "dispatch", "host", "operation"],
+        "resource-check": ["resource", "token", "issue", "owner", "run"],
+        "resource-release": ["resource", "token", "issue", "owner", "run"],
+        "resource-adopt": ["issue", "owner", "run", "from-run"],
+        "resource-reclaim": ["resource"],
+        "resource-status": [],
+      }[command];
+      if (!allowed) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command}` } };
+      const unknown = Object.keys(flags).filter((k) => !allowed.includes(k));
+      if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
+      let who = {};
+      if (allowed.includes("issue")) {
+        who = lease(flags);
+        if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
+      }
+      const token = flags.token === undefined ? undefined : Number(flags.token);
+      if (allowed.includes("token") && !Number.isInteger(token)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--token must be an integer" } };
+      let r;
+      if (command === "resource-status") r = { ok: true, grants: listResources(db, { now }) };
+      else if (command === "resource-reclaim") r = reclaimResource(db, { resource: flags.resource, now });
+      else if (command === "resource-adopt") r = flags["from-run"] ? adoptResources(db, { ...who, fromRunId: flags["from-run"], now }) : { ok: false, code: "INVALID_ARGS", error: "--from-run is required" };
+      else if (command === "resource-release") r = releaseResource(db, { ...who, resource: flags.resource, token });
+      else if (command === "resource-check") r = checkResource(db, { ...who, resource: flags.resource, token, now });
+      else if (paused) r = { ok: false, code: "PAUSED" };
+      else r = acquireResource(db, { ...who, resource: flags.resource, dispatchId: flags.dispatch ?? null, host: flags.host, operation: flags.operation, now });
+      return { code: r.ok ? 0 : r.code === "INVALID_ARGS" ? 2 : 1, result: r };
     }
     if (command === "review-record" || command === "review-forget") {
       // Durable pointer to a fresh-review chat the run opened (after review-send,

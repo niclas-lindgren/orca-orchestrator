@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.3 - 2026-12-09
+
+- Add fenced, non-blocking resource grants in guard state (`auto resource-acquire|check|release|adopt|reclaim|status`, Pi and Claude adapters) for the shared review-browser slot and expensive gate/install operations. A grant binds exact issue/owner/run/dispatch/host/operation to a monotonic fence token and requires a live lease to acquire; double grants and stale or mismatched releases are refused; adoption moves grants to the adopting run under a new token; a timeout or lapsed lease never releases, and reclaim without the holder happens only when the holder run provably no longer exists (otherwise `OWNERSHIP_UNCERTAIN`). Acquire never waits, so grants cannot deadlock. First slice of #28: no native Orca resource primitive was verified (guard state used), `orca review-*` and gate commands do not yet enforce the grant, cross-process contention relies on SQLite `BEGIN IMMEDIATE` and is covered only by simulated/same-process tests, and live multi-coordinator proof plus independent exact-head review remain open.
+
 ## 0.5.2 - 2026-12-09
 
 - Add single-shot `orca supervise --issue N --owner O --run R [--ttl-min M]` (Pi and Claude adapters) so renewal can run on the execution host from a timer instead of LLM polling. It renews at most once, only for a confirmed native binding whose worker Orca proves live in a worktree on this host, with a fenced owner/run identity, TTL capped at 60 minutes and an 8-hour custody ceiling from the binding. It refuses on pause, lapsed/foreign/terminal lease, missing or provisional binding, unreadable/unlisted/unverifiable/exited worker, wrong host and ceiling; it never revives, adopts, unbinds, releases or transitions. Idempotent under duplicate supervisors; adoption or handover fences a stale one. First slice of #25: simulated tests only. Native event subscription, blocker notifications, installing the timer, and live crash/restart/long-wait proof remain open.
