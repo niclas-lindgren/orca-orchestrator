@@ -240,7 +240,8 @@ describe("orca-fleet delegated review", () => {
   it("requires an explicit exclusive slot for probes and all worker/coordinator browser operations", () => {
     const text = delegated();
     expect(text).toMatch(/Before round 1.*explicit review-slot grant.*review-open/);
-    expect(text).toContain("guard commands do not provide a cross-worker browser lock");
+    expect(text).toContain("do not yet check the grant themselves");
+    expect(text).toContain("resource-acquire --resource review-browser");
     expect(text).toContain("**every browser operation**");
     for (const operation of ["round-0 probe", "review rounds and disputes", "coordinator acceptance reads", "chat cleanup"]) expect(text).toContain(operation);
     expect(text).toContain("waits for an explicit grant naming its dispatch");
