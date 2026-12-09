@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.8 - 2026-12-09
+
+- Add `learn usage --input FILE` and a `usage` section in `learn report`: immutable, bounded, receipt-backed usage facts (role, provider, model, tokens, cost kind) for registered runs in the existing learning database. Unknown stays `null`; billed and estimated dollars are separate; subscription and unknown-cost records cannot carry dollars, so subscription usage is never priced; unregistered runs, free text, conflicts and more than 200 records per run are refused; coverage shows runs without usage as unknown. Visibility only: it authorizes no spend or model change. First slice of #32: simulated records only. Nothing collects usage from Orca or providers automatically yet, so no live fleet demonstration, no gate/review/queue duration breakdown, no baseline/candidate comparison, no native panel and no installed-version correlation beyond existing cohorts were done, and #32 stays open.
+
 ## 0.5.7 - 2026-12-09
 
 - Adopt draft PR #13 (local telemetry, run registration, provenance and observation coverage) by merging its head `ab2041b` into current main (reviewed for drift and safety by conflict resolution and the full suite, not by an independent reviewer) and resolving drift: unified storage with the shared retrospective, one `openLearningDb` (5 s busy wait for explicit learning commands, 250 ms for best-effort telemetry), a `withinTransaction`-safe run-conflict check, and one disposition vocabulary (confirmed, fixed, open, disputed, retracted, downgraded, unspecified) with disputed and retracted findings excluded from recurrence. Its original entries follow.

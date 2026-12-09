@@ -29,7 +29,12 @@ export function openLearningDb(repoRoot, { busyMs = 5000 } = {}) {
       id INTEGER PRIMARY KEY, repo TEXT NOT NULL, run_id TEXT, issue INTEGER,
       package_version TEXT NOT NULL, command TEXT NOT NULL, result_code TEXT NOT NULL,
       duration_ms INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-      CREATE INDEX IF NOT EXISTS command_events_repo ON command_events(repo, id);`);
+      CREATE INDEX IF NOT EXISTS command_events_repo ON command_events(repo, id);
+      CREATE TABLE IF NOT EXISTS usage_records (
+      repo TEXT NOT NULL, run_id TEXT NOT NULL, issue INTEGER NOT NULL, role TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
+      source TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL, cost_kind TEXT NOT NULL,
+      receipt_digest TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (repo, run_id, receipt_digest));`);
     const columns = db.prepare("PRAGMA table_info(findings)").all();
     if (!columns.some((c) => c.name === "disposition"))
       db.exec("ALTER TABLE findings ADD COLUMN disposition TEXT NOT NULL DEFAULT 'unspecified'");

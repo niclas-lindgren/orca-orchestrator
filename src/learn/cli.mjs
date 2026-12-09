@@ -5,6 +5,7 @@ import { repoSlug } from "../config.mjs";
 import { openLearningDb } from "./storage.mjs";
 import { registerLearningRun, validateRunContext, telemetryReport } from "./telemetry.mjs";
 export { openLearningDb } from "./storage.mjs";
+import { recordUsage, usageReport, validateUsage } from "./usage.mjs";
 import { createImprovementPacket } from "./packet.mjs";
 
 const OUTCOMES = new Set(["merged", "blocked", "failed", "abandoned"]);
@@ -138,6 +139,7 @@ export function learningReport(db, repo, { limit = 50 } = {}) {
       averageCostUsd: summary.averageCostUsd,
     },
     telemetry: telemetryReport(db, repo),
+    usage: usageReport(db, repo),
     recurringFindings: rows.map((r) => ({
       category: r.category, key: r.key, occurrences: r.occurrences,
       affectedIssues: r.issues, highestSeverity: "P" + r.severityRank,
@@ -190,26 +192,26 @@ function flagsFrom(args, keys) {
 
 export function runLearn(argv, { repoRoot }) {
   const [command, ...rest] = argv;
-  if (!["start", "record", "report", "propose", "packet"].includes(command))
-    return invalid("usage: learn <start --input file|record --input file|report|propose [--min-occurrences N]|packet --id category:key [--min-occurrences N]>");
-  const parsed = flagsFrom(rest, ["start", "record"].includes(command) ? ["--input"] :
+  if (!["start", "record", "usage", "report", "propose", "packet"].includes(command))
+    return invalid("usage: learn <start --input file|record --input file|usage --input file|report|propose [--min-occurrences N]|packet --id category:key [--min-occurrences N]>");
+  const parsed = flagsFrom(rest, ["start", "record", "usage"].includes(command) ? ["--input"] :
     command === "packet" ? ["--id", "--min-occurrences"] :
     command === "propose" ? ["--min-occurrences"] : []);
   if (parsed.error) return invalid(parsed.error);
   const flags = parsed.flags;
-  if (["start", "record"].includes(command) && !flags["--input"])
+  if (["start", "record", "usage"].includes(command) && !flags["--input"])
     return invalid(`${command} requires --input <json-file>`);
   if (command === "packet" && !flags["--id"])
     return invalid("packet requires --id <category:key>");
   let observation;
-  if (["start", "record"].includes(command)) {
+  if (["start", "record", "usage"].includes(command)) {
     try {
       if (statSync(flags["--input"]).size > MAX_INPUT_BYTES)
         return invalid("input exceeds 64 KiB; never record logs or transcripts");
       const read = JSON.parse(readFileSync(flags["--input"], "utf8"));
-      const parsedObservation = command === "start" ? validateRunContext(read) : validateObservation(read);
+      const parsedObservation = command === "start" ? validateRunContext(read) : command === "usage" ? validateUsage(read) : validateObservation(read);
       if (parsedObservation.error) return invalid(parsedObservation.error);
-      observation = parsedObservation.observation ?? parsedObservation.context;
+      observation = parsedObservation.observation ?? parsedObservation.context ?? parsedObservation.usage;
     } catch {
       return invalid("input must be a readable JSON file");
     }
@@ -221,8 +223,8 @@ export function runLearn(argv, { repoRoot }) {
   try {
     const repo = repoSlug();
     db = openLearningDb(repoRoot);
-    if (["start", "record"].includes(command)) {
-      const result = command === "start" ? registerLearningRun(db, repo, observation) : recordObservation(db, repo, observation);
+    if (["start", "record", "usage"].includes(command)) {
+      const result = command === "start" ? registerLearningRun(db, repo, observation) : command === "usage" ? recordUsage(db, repo, observation) : recordObservation(db, repo, observation);
       return { code: result.ok ? 0 : 1, result: { ...result, repo } };
     }
     const result = command === "report" ? learningReport(db, repo) :
