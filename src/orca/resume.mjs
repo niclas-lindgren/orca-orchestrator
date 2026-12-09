@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { peekConfig } from "../config.mjs";
 import { getRun, isPaused, ledgerFor, reviewChatsFor, transfersFor } from "../auto/state.mjs";
 import { branchFor, resolveIssueWorktree } from "../auto/worktrees.mjs";
+import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { classifyWorker, nativeNext, workerIsIn } from "./workers.mjs";
 
 /** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
@@ -121,6 +122,8 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
     transfers: run ? transfersFor(db, issue).map(({ kind, from_owner, from_run_id, to_owner, to_run_id, from_state, to_state, recorded_at }) => ({ kind, from_owner, from_run_id, to_owner, to_run_id, from_state, to_state, recorded_at })) : [],
     // Chats opened by earlier runs. Delete each only with the guarded review-delete and its first message; then `auto review-forget`.
     reviewChats: reviewChatsFor(db, issue),
+    // Read-only: whether a stored continuation checkpoint can be trusted against Git, Task and dispatch.
+    checkpoint: (() => { try { const c = reconcileCheckpoint({ db, stateDir, repoRoot, issue, exec }); return { verdict: c.verdict, reasons: c.reasons, ...(c.checkpoint ? { state: c.checkpoint.state, seq: c.checkpoint.seq } : {}) }; } catch { return { verdict: "DO_NOT_REUSE", reasons: ["checkpoint could not be read"] }; } })(),
     resumeContext,
     specPreface: resumePreface(resumeContext),
     errors,

@@ -36,6 +36,7 @@ import { finalizeRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
+import { renderSuperviseUnit } from "./supervise-unit.mjs";
 import { supervise } from "./supervise.mjs";
 import { DEFAULT_LIMITS, admit } from "./admission.mjs";
 import { control, preflight, startWave } from "./fleet-control.mjs";
@@ -123,6 +124,10 @@ export function parseArgs(argv) {
   if (command === "fleet-control") {
     if (!flags.action) return { error: "--action is required" };
     return { command, action: flags.action, by: flags.by, reason: flags.reason, expectRevision: flags["expect-revision"] === undefined ? undefined : Number(flags["expect-revision"]) };
+  }
+  if (command === "supervise-unit") {
+    const n = Number(flags.issue);
+    return { command, issue: n, owner: flags.owner, runId: flags.run, everyMin: flags["every-min"] === undefined ? undefined : Number(flags["every-min"]), ttlMin: flags["ttl-min"] === undefined ? undefined : Number(flags["ttl-min"]) };
   }
   if (command === "supervise") {
     const n = Number(flags.issue);
@@ -260,6 +265,10 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "fleet-control") {
     const receipt = control({ stateDir: defaultStateDir(repoRoot), action: parsed.action, expectRevision: parsed.expectRevision, by: parsed.by, reason: parsed.reason ?? null, now: now() });
     return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
+  }
+  if (command === "supervise-unit") {
+    const rendered = renderSuperviseUnit({ ...parsed, repoRoot, cli: process.argv[1] ?? "bin/orca-orchestrator.mjs" });
+    return { code: rendered.ok ? 0 : 2, result: rendered };
   }
   if (command === "supervise") {
     // Single-shot: renews at most once and only for verified live custody. A timer on the execution host calls it.

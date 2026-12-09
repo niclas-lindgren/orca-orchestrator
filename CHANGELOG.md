@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.13 - 2026-12-09
+
+- Add `orca supervise-unit --issue N --owner O --run R [--every-min M --ttl-min T]` (#25): renders, never installs, a reviewable systemd user service and timer for one `orca supervise` wake. Inputs are validated against directive injection and unsafe paths; the interval must stay inside the lease TTL. The native event subscription, blocker notifications, an explicit host/session registry and live crash/restart/long-wait proof for #25 still need a real Orca host.
+- Wire durable checkpoints into recovery (#31): `orca resume-report` now includes a read-only `checkpoint` verdict, and the flow and fleet skills tell workers to save `auto checkpoint-write` snapshots at milestones and before asking or handing off. The live fresh-session recovery demonstration for #31 still needs a real run.
+- Add `learn knowledge-query [--owner O --category C --include-stale true]` (#16/#18): a lazy lookup of references to `validated` hypotheses only (approved/adopted entries are labeled not-guidance, everything else is never returned, entries older than 180 days are hidden by default), with no instruction text copied so no competing copy of guidance exists.
+
 ## 0.5.12 - 2026-12-09
 
 - Complete the typed delivery operations of #24: read-only `orca preflight --issue N` (config, gate, pause, clean checkout, open issue, next operation), `orca review-authorize` (an exact-head review outcome bound to the live lease, idempotent, recorded not verified), durable `verify` receipts written by a successful `orca verify-head`, and opt-in `orca merge` (`delivery.mergeEnabled`, default off). The merge requires a live lease, no pause, an eligible open non-draft PR, a verify receipt and an APPROVE authorization for the PR's exact current head, and passing required checks; it writes an intent receipt, merges with `--match-head-commit`, confirms on GitHub, is idempotent, and reconciles an interrupted attempt from GitHub instead of re-merging. A later commit invalidates both receipts. Simulated GitHub only; the trusted authorization boundary (#6), live concurrent-coordinator proof and independent exact-head review remain open.

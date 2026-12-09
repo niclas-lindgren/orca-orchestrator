@@ -170,3 +170,28 @@ export function show(db, repo, id) {
   if (!h) return { ok: false, code: "NO_HYPOTHESIS" };
   return { ok: true, id, state: h.state, hypothesis: h.data, history: db.prepare("SELECT from_state AS \"from\", to_state AS \"to\", actor, reference, note, at FROM hypothesis_events WHERE repo = ? AND id = ? ORDER BY seq").all(repo, id) };
 }
+
+/**
+ * Lazy lookup of reusable knowledge for a task domain. Only `validated` hypotheses are guidance;
+ * approved/adopted are shown as unvalidated, everything else (proposed, evaluating, rejected,
+ * inconclusive, rollback-needed) is never returned. Stale entries (older than maxAgeDays since their
+ * last state change) are excluded unless asked for. It returns references, not instruction text:
+ * the canonical owner/artifact is the source, so no competing copy of guidance is created.
+ */
+export function queryKnowledge(db, repo, { owner, category, includeStale = false, maxAgeDays = 180, now = Date.now() }) {
+  if (owner !== undefined && !OWNERS.includes(owner)) return { ok: false, code: "INVALID_ARGS", error: `owner must be one of ${OWNERS.join(", ")}` };
+  if (category !== undefined && !KEY.test(category)) return { ok: false, code: "INVALID_ARGS", error: "category must be a stable key" };
+  const rows = db.prepare("SELECT id, state, payload FROM hypotheses WHERE repo = ? AND state IN ('validated','adopted','approved') ORDER BY id").all(repo);
+  const entries = [];
+  for (const r of rows) {
+    const d = JSON.parse(r.payload);
+    if ((owner && d.target.owner !== owner) || (category && d.category !== category)) continue;
+    const last = db.prepare("SELECT at FROM hypothesis_events WHERE repo = ? AND id = ? ORDER BY seq DESC LIMIT 1").get(repo, r.id)?.at ?? 0;
+    const ageDays = Math.floor((now - last) / 86_400_000);
+    const stale = ageDays > maxAgeDays;
+    if (stale && !includeStale) continue;
+    entries.push({ id: r.id, status: r.state === "validated" ? "validated-guidance" : "unvalidated-not-guidance", category: d.category, key: d.key, target: d.target,
+      baselineVersion: d.baselineVersion, installedVersion: d.installedVersion, evidenceDigest: d.evidenceDigest, successCriteria: d.successCriteria, stale, ageDays });
+  }
+  return { ok: true, authorizes: false, entries, note: "Only validated-guidance entries are guidance. Follow the target owner's canonical artifact; this lists references and never copies instructions." };
+}

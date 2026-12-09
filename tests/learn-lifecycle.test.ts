@@ -221,3 +221,33 @@ describe("hypothesis lifecycle", () => {
     expect(runLearn(["hypothesis-advance", "--input", f], { repoRoot: root }).code).toBe(1);
   });
 });
+
+describe("reusable knowledge lookup", () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), "orca-know-")); setActiveConfig(normalizeConfig({ repo, stateDir: ".state" }, { repoRoot: root })); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  it("returns only validated guidance, flags unvalidated ones, hides stale ones and copies no instructions", async () => {
+    const { queryKnowledge } = await import("../src/learn/hypothesis.mjs");
+    const db = openLearningDb(root);
+    try {
+      const mk = (key: string, state: string, at: number, owner = "orca-guards-skills") => {
+        const p = { category: "review", key, evidenceDigest: H("a"), occurrences: 3, denominator: 4, rootCauseHypothesis: "rc", confidence: "low", target: { owner, artifact: "skill" }, expectedBenefit: "b", risk: "r", successCriteria: "s", proposedBy: "i", baselineVersion: "0.5.0", installedVersion: "0.6.0" };
+        db.prepare("INSERT INTO hypotheses(repo,id,state,payload) VALUES(?,?,?,?)").run(repo, `h-${key}`, state, JSON.stringify(p));
+        db.prepare("INSERT INTO hypothesis_events(repo,id,from_state,to_state,actor,at) VALUES(?,?,?,?,?,?)").run(repo, `h-${key}`, null, state, "a", at);
+      };
+      const now = Date.UTC(2026, 11, 1);
+      mk("good", "validated", now - 86_400_000);
+      mk("old", "validated", now - 400 * 86_400_000);
+      mk("pending", "adopted", now - 1000);
+      mk("bad", "rejected", now - 1000);
+      mk("elsewhere", "validated", now - 1000, "consumer-product");
+      const r = queryKnowledge(db, repo, { owner: "orca-guards-skills", now });
+      expect(r.entries.map((e: { key: string; status: string }) => [e.key, e.status])).toEqual([["good", "validated-guidance"], ["pending", "unvalidated-not-guidance"]]);
+      expect(queryKnowledge(db, repo, { owner: "orca-guards-skills", includeStale: true, now }).entries.map((e: { key: string }) => e.key)).toContain("old");
+      expect(queryKnowledge(db, repo, { owner: "nope" })).toMatchObject({ code: "INVALID_ARGS" });
+      expect(JSON.stringify(r)).not.toContain("rootCause");
+    } finally { db.close(); }
+    expect(runLearn(["knowledge-query", "--owner", "orca-guards-skills"], { repoRoot: root })).toMatchObject({ code: 0, result: { ok: true } });
+    expect(runLearn(["knowledge-query", "--bogus", "x"], { repoRoot: root }).code).toBe(2);
+  });
+});

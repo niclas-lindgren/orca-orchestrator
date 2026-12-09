@@ -143,7 +143,7 @@ Use this when an issue already has a lease row, worktree, branch, worker or PR: 
 
 Read [resuming workers](references/resuming-workers.md) before recovery. It applies after branch/worktree recreation as well as to existing dispatches. Never report work resumed until worker readiness, the final guard binding and the continuation handoff are confirmed. If launch is blocked, stop and report; do not take over implementation.
 
-1. Inspect, read-only: `GUARD orca resume-report --issue ISSUE` (`GUARD orca next-action --issue ISSUE` gives the same verdict as one typed `operation`; `STOP`, `WAIT` and `INSPECT` never mutate, and it is a hint, not authority). Act on `recommendation`; `UNRELIABLE`, `LEASE_LIVE`, `WORKER_UNVERIFIABLE`, `BINDING_UNRESOLVED` and `RUN_TERMINAL` mean stop and report.
+1. Inspect, read-only: `GUARD orca resume-report --issue ISSUE` (`GUARD orca next-action --issue ISSUE` gives the same verdict as one typed `operation`; `STOP`, `WAIT` and `INSPECT` never mutate, and it is a hint, not authority). `resume-report` also returns a read-only `checkpoint` verdict (`SAFE_TO_CONTINUE`, `RECONCILE_FIRST`, `DO_NOT_REUSE`, `NO_CHECKPOINT`) for the stored continuation checkpoint; never skip reconciling it or restart work it records as done. Act on `recommendation`; `UNRELIABLE`, `LEASE_LIVE`, `WORKER_UNVERIFIABLE`, `BINDING_UNRESOLVED` and `RUN_TERMINAL` mean stop and report.
 2. Take the run under your own identity. Name the run you inspected:
    ```text
    GUARD auto adopt --issue ISSUE --owner OWNER --run RUN_ID --from-run OLD_RUN --ttl-min 30

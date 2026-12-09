@@ -3,9 +3,9 @@ import { readFileSync, statSync } from "node:fs";
 import { repoSlug } from "../config.mjs";
 import { openLearningDb } from "./storage.mjs";
 import { analyzeExperiment, recordResult, registerExperiment, validateRegistration, validateResult } from "./experiment.mjs";
-import { advance, measure, propose, show, validateProposal } from "./hypothesis.mjs";
+import { advance, measure, propose, queryKnowledge, show, validateProposal } from "./hypothesis.mjs";
 
-export const LIFECYCLE_COMMANDS = ["experiment-register", "experiment-result", "experiment-analyze", "hypothesis-propose", "hypothesis-advance", "hypothesis-measure", "hypothesis-show"];
+export const LIFECYCLE_COMMANDS = ["experiment-register", "experiment-result", "experiment-analyze", "hypothesis-propose", "hypothesis-advance", "hypothesis-measure", "hypothesis-show", "knowledge-query"];
 const bad = (error) => ({ code: 2, result: { ok: false, code: "INVALID_ARGS", error } });
 
 export function runLifecycle(argv, { repoRoot, now = Date.now() }) {
@@ -14,6 +14,15 @@ export function runLifecycle(argv, { repoRoot, now = Date.now() }) {
   for (let i = 0; i < rest.length; i += 2) {
     if (!rest[i]?.startsWith("--") || rest[i + 1] === undefined || rest[i + 1].startsWith("--") || rest[i].slice(2) in flags) return bad("expected unique --flag value pairs");
     flags[rest[i].slice(2)] = rest[i + 1];
+  }
+  if (command === "knowledge-query") {
+    if (Object.keys(flags).some((k) => !["owner", "category", "include-stale"].includes(k))) return bad("only --owner, --category and --include-stale true are accepted");
+    let db;
+    try {
+      db = openLearningDb(repoRoot);
+      const result = queryKnowledge(db, repoSlug(), { owner: flags.owner, category: flags.category, includeStale: flags["include-stale"] === "true", now });
+      return { code: result.ok ? 0 : 2, result };
+    } catch (error) { return { code: 1, result: { ok: false, code: "LEARN_UNAVAILABLE", error: String(error?.message ?? error) } }; } finally { db?.close(); }
   }
   const wantsInput = !["experiment-analyze", "hypothesis-show"].includes(command);
   if (Object.keys(flags).some((k) => k !== (wantsInput ? "input" : "id"))) return bad(wantsInput ? "only --input FILE is accepted" : "only --id is accepted");

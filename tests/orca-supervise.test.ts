@@ -90,3 +90,25 @@ describe("deterministic supervision wake", () => {
     expect(parseArgs(["supervise", "--issue", "7", "--owner", "a"])).toHaveProperty("error");
   });
 });
+
+import { renderSuperviseUnit } from "../src/orca/supervise-unit.mjs";
+
+describe("supervise unit rendering", () => {
+  const base = { issue: 7, owner: "a", runId: "r1", repoRoot: "/srv/repo", cli: "/srv/pkg/bin/orca-orchestrator.mjs" };
+  it("renders a reviewable service and timer without installing anything", () => {
+    const r = renderSuperviseUnit(base);
+    expect(r).toMatchObject({ ok: true, name: "orca-supervise-7" });
+    expect(r.files["orca-supervise-7.service"]).toContain("orca supervise --issue 7 --owner a --run r1 --ttl-min 30");
+    expect(r.files["orca-supervise-7.service"]).toContain("Type=oneshot");
+    expect(r.files["orca-supervise-7.timer"]).toContain("OnUnitActiveSec=10min");
+    expect(r.install.join("\n")).toContain("review");
+  });
+  it("rejects injection, unsafe paths and intervals that would outlive the lease", () => {
+    expect(renderSuperviseUnit({ ...base, owner: "a\nExecStartPre=rm -rf /" })).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+    expect(renderSuperviseUnit({ ...base, runId: "r 1" })).toMatchObject({ ok: false });
+    expect(renderSuperviseUnit({ ...base, repoRoot: "/srv/my repo" })).toMatchObject({ ok: false });
+    expect(renderSuperviseUnit({ ...base, everyMin: 45 })).toMatchObject({ ok: false });
+    expect(renderSuperviseUnit({ ...base, everyMin: 20, ttlMin: 10 })).toMatchObject({ ok: false });
+    expect(renderSuperviseUnit({ ...base, issue: 0 })).toMatchObject({ ok: false });
+  });
+});
