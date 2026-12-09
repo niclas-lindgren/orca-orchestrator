@@ -11,7 +11,7 @@ const allowed = {
   auto: new Set([
     "status", "claim", "renew", "release", "recover", "pause", "resume", "unpause",
     "auth-check", "founder-resume", "repair-record", "repair-status",
-    "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget",
+    "bind-native", "unbind-native", "handover", "adopt", "review-record", "review-forget", "retrospective",
   ]),
   orca: new Set(["verify-head", "resume-report", "launch-check", "cleanup", "review-check", "review-diagnostics", "review-reconcile", "review-open", "review-send", "review-wait", "review-read", "review-delete"]),
 };

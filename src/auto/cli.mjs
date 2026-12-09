@@ -11,6 +11,7 @@ import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handover
 import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
+import { runRetrospective } from "../learn/retrospective.mjs";
 
 export function parseFlags(argv) {
   const flags = {};
@@ -116,6 +117,8 @@ function transferDispatchRecord(stateDir, { issue, owner, runId, fromRunId }) {
 
 export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot), now = Date.now(), fetchIssue = fetchOneIssue, fetchPr = fetchOnePr, clock = () => Date.now(), afterLeaseAcquired = () => {} }) {
   const [command, ...rest] = argv;
+  // Learning is proposal-only and must not acquire or retain a delivery lease.
+  if (command === "retrospective") return runRetrospective(rest, { repoRoot });
   const parsed = parseFlags(rest);
   if (parsed.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: parsed.error } };
   const { flags } = parsed;

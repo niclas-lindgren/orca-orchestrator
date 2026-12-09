@@ -6,7 +6,7 @@ import { resolve, join } from "node:path";
 import { activeConfig, repoSlug } from "../config.mjs";
 import { createImprovementPacket } from "./packet.mjs";
 
-const OUTCOMES = new Set(["merged", "blocked", "failed"]);
+const OUTCOMES = new Set(["merged", "blocked", "failed", "abandoned"]);
 const CATEGORIES = new Set(["review", "qa", "workflow", "tool", "security"]);
 const SEVERITIES = new Set(["P1", "P2", "P3"]);
 const KEY = /^[a-z0-9][a-z0-9._:/-]{0,95}$/;
@@ -30,7 +30,7 @@ export function validateObservation(value) {
     return { error: "issue must be a positive integer" };
   if (value.headSha !== undefined && value.headSha !== null && (typeof value.headSha !== "string" || !SHA.test(value.headSha)))
     return { error: "headSha must be a lowercase 40-character SHA, or null" };
-  if (!OUTCOMES.has(value.outcome)) return { error: "outcome must be merged, blocked, or failed" };
+  if (!OUTCOMES.has(value.outcome)) return { error: "outcome must be merged, blocked, failed, or abandoned" };
   if (value.durationMs !== undefined && value.durationMs !== null &&
       (!Number.isSafeInteger(value.durationMs) || value.durationMs < 0))
     return { error: "durationMs must be a non-negative integer, or null" };
@@ -88,14 +88,16 @@ export function openLearningDb(repoRoot) {
   }
 }
 
-export function recordObservation(db, repo, observation) {
+export function recordObservation(db, repo, observation, { withinTransaction = false } = {}) {
   const payload = JSON.stringify(observation);
-  db.exec("BEGIN IMMEDIATE");
+  // Shared retrospective capture can atomically commit its metadata with this observation.
+  // All standalone callers retain the existing BEGIN IMMEDIATE/idempotence behavior.
+  if (!withinTransaction) db.exec("BEGIN IMMEDIATE");
   try {
     const prior = db.prepare("SELECT payload FROM observations WHERE repo = ? AND run_id = ?")
       .get(repo, observation.runId);
     if (prior) {
-      db.exec("ROLLBACK");
+      if (!withinTransaction) db.exec("ROLLBACK");
       return prior.payload === payload
         ? { ok: true, alreadyRecorded: true, runId: observation.runId }
         : { ok: false, code: "RUN_CONFLICT", error: "runId already has different immutable evidence" };
@@ -106,10 +108,10 @@ export function recordObservation(db, repo, observation) {
     const insert = db.prepare("INSERT INTO findings(repo,run_id,category,key,severity) VALUES(?,?,?,?,?)");
     for (const finding of observation.findings)
       insert.run(repo, observation.runId, finding.category, finding.key, finding.severity);
-    db.exec("COMMIT");
+    if (!withinTransaction) db.exec("COMMIT");
     return { ok: true, alreadyRecorded: false, runId: observation.runId };
   } catch (error) {
-    db.exec("ROLLBACK");
+    if (!withinTransaction) db.exec("ROLLBACK");
     throw error;
   }
 }
@@ -120,6 +122,7 @@ export function learningReport(db, repo, { limit = 50 } = {}) {
     "COALESCE(SUM(CASE WHEN outcome = 'merged' THEN 1 ELSE 0 END), 0) AS merged, " +
     "COALESCE(SUM(CASE WHEN outcome = 'blocked' THEN 1 ELSE 0 END), 0) AS blocked, " +
     "COALESCE(SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END), 0) AS failed, " +
+    "COALESCE(SUM(CASE WHEN outcome = 'abandoned' THEN 1 ELSE 0 END), 0) AS abandoned, " +
     "ROUND(AVG(duration_ms)) AS averageDurationMs, " +
     "ROUND(AVG(cost_usd), 4) AS averageCostUsd " +
     "FROM observations WHERE repo = ?"
@@ -138,6 +141,7 @@ export function learningReport(db, repo, { limit = 50 } = {}) {
       merged: summary.merged,
       blocked: summary.blocked,
       failed: summary.failed,
+      abandoned: summary.abandoned,
       averageDurationMs: summary.averageDurationMs,
       averageCostUsd: summary.averageCostUsd,
     },

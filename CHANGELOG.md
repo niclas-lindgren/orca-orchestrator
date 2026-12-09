@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-09
+
+- Restore one shared, automatically invoked skill-level learning retrospective contract for flow and each fleet issue: pending implementation handoffs, verified terminal completion before evidence teardown, stable identity across adoption/retry, measured-only metrics, sanitized findings/dispositions, facts versus hypotheses, and honest failure/recovery reporting. Do not ask operators to run learning manually.
+- Add proposal-only `auto retrospective --input FILE` through both installed guard adapters. Persist immutable, fsynced repository-scoped retry packets before SQLite access; atomically record terminal observations and compact retrospective metadata, support idempotent restart, reject conflicts, and automatically return bounded recurrence/proposal analysis or insufficient evidence. Keep full evidence in the durable packet and bound visible receipts for adapter limits.
+- Verify merged captures against GitHub's exact PR head, repository/default-branch target and merge SHA. Label other terminal outcomes coordinator-attested, not independently verified. Add abandoned outcomes and retain disputed/retracted claims outside recurrence. Never change delivery authority, worker lifecycle, lease custody or cleanup eligibility through learning.
+- Add synthetic persistence, crash/rollback, isolation, retry, disputed-review, unknown/zero metric and no-new-lesson regressions, plus real subprocess CLI/MCP routing tests. This does not prove a live controlled flow/fleet pilot, complete coverage or deterministic lifecycle hooks; #15 remains open for completion evidence, and #16/draft #13 still require reconciliation and authoritative automatic ingestion.
+
 ## 0.4.16 - 2026-12-09
 
 - Add an explicit operator-directed exception procedure for named delivery gates, scoped to one action, repository and exact head/base. Keep normal guard behavior unchanged; preserve custody, revision identity, platform permissions and the improvement proposer's draft-only boundary. Report waived checks honestly rather than manufacturing passing review or verification receipts.

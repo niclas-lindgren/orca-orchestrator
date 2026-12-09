@@ -50,6 +50,10 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, or a reposito
 
 Read [worker environment](references/worker-environment.md) for coordinator discipline and the worker brief, and [worker continuation](references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in the worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. A file is recovery context, not lifecycle state or authority to start another worker.
 
+## Automatic learning retrospective
+
+Read the shared [learning retrospective contract](references/learning-retrospective.md) before dispatch and include it in the worker brief. Automatically call `GUARD auto retrospective --input FILE` at every implementation handoff with a pending outcome, and finalize once the coordinator verifies the terminal outcome, before evidence teardown. Never ask the operator to run learning commands. Preserve stable per-issue learning identity across adoption/retry, keep facts separate from hypotheses and retain the durable retry reference on capture failure. A resumable pause is not terminal. Learning never authorizes delivery or changes custody.
+
 ## Worker harness
 
 Every worker launch and retry uses the Pi harness: pass `--agent pi` explicitly, regardless of the coordinator's harness. The harness is separate from the model/provider: add `--model provider/id` with an exact ID from `orca_worker_model({ action: "available" })` that you select under hard rule 6 (a user-named model overrides yours), or omit it to use Pi's configured model. Quota or provider failures do not authorize a harness switch. If Pi is unavailable, stop and report the blocker rather than falling back to Claude Code, Codex, or another harness.
@@ -165,6 +169,8 @@ If the result requires founder/user input, stop, preserve evidence, and do not r
 
 The worker reads the issue and comments using `gh api`, inspects relevant code, implements the smallest complete solution, and adds regression tests. It preserves repository boundaries and unrelated user changes. The coordinator supervises and must not edit the worker's code/tests, resolve its merge conflicts, or commit repairs itself.
 
+Require the worker to stage the shared learning retrospective automatically before handoff, including sanitized review dispositions, blockers and measured-only metrics. A worker claim is still pending, not a verified terminal outcome.
+
 Require the worker to run the configured gate exactly; do not substitute a weaker test command. Require its committed, pushed `agent/issue-ISSUE` head and one PR that closes the issue. Verify the handoff before independent review.
 
 ## Fresh independent review
@@ -207,6 +213,8 @@ If GitHub or the head changes after verification, verify again. Never force merg
 
 ## Cleanup and chat deletion
 
+After confirming the merge, automatically finalize the [shared retrospective](references/learning-retrospective.md) with the verified terminal outcome **before cleanup or review-chat deletion**. Also capture blocked, failed and explicitly abandoned terminal attempts before their evidence teardown; a resumable pause stays pending. If persistence/analysis fails, report incomplete capture and preserve the durable retry record or affected evidence; do not undo a merge, weaken a gate or hold a lease indefinitely.
+
 After confirming the merge:
 
 1. Confirm the worker is terminal and unbind its exact native dispatch first (including a single-flow worker).
@@ -221,4 +229,4 @@ If cleanup is unsafe, leave the worktree and branch intact and report the exact 
 
 ## Completion report
 
-Report the issue, PR, merged SHA, gate result, fresh-review result, exact-head receipt, cleanup receipt, and any retained recovery artifacts. Do not claim completion unless merge and post-merge checks are verified.
+Report the issue, PR, merged SHA, gate result, fresh-review result, exact-head receipt, cleanup receipt, and any retained recovery artifacts. Include the learning receipt/status, recurrence/proposal-only or insufficient-evidence result, compact retrospective, proposed next action/component/repository (or no actionable lesson), and durable retry reference. Do not claim completion unless merge and post-merge checks are verified.

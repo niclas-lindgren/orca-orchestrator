@@ -41,6 +41,10 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, repository-lo
 
 Read [worker environment](../orca-flow/references/worker-environment.md) before planning a wave: it covers host concurrency, serialised gates, merge ordering and the worker brief. Read [worker continuation](../orca-flow/references/worker-continuation.md) before dispatch, supervision or recovery, and include its protocol in every worker's self-contained Task spec and continuation handoff. Use an existing designated `TASK.md` if present; do not create or overwrite a task file automatically. Record progress, evidence and each blocker's next actor; send questions through native `ask` and end the turn. Before waiting for completion, service known worker questions and resource requests or report the concrete human/external blocker. Do not wait for all workers to finish while one needs your answer or review-slot grant. Resource release still requires confirmation, never timeout. A file is recovery context, not a second scheduler.
 
+## Automatic per-issue learning retrospective
+
+Read the shared [learning retrospective contract](../orca-flow/references/learning-retrospective.md) before dispatch and include it in every worker brief. Automatically call `GUARD auto retrospective --input FILE` at every implementation handoff with a pending outcome, and finalize once the coordinator verifies each issue's terminal outcome, before evidence teardown. Never ask the operator to run learning commands. Preserve stable per-issue learning identity across adoption/retry; the fleet Run ID alone is not unique. Keep facts separate from hypotheses, retain the durable retry reference on capture failure, and report learning status per issue. A resumable pause is not terminal. Learning never authorizes delivery or changes custody.
+
 ## Mandatory preflight
 
 Before selecting or claiming issues:
@@ -198,7 +202,7 @@ A worker completion is a claim, not approval. Before accepting it, verify:
 - scope matches the issue and no protected-domain decision was guessed;
 - lease is still owned by this coordinator.
 
-Reject incomplete handoffs and continue on the same Task.
+Require a pending shared learning retrospective receipt and durable reference in each worker handoff; a completion claim is not a verified terminal outcome. Reject incomplete handoffs and continue on the same Task.
 
 ## Serialized review, repair, and merge
 
@@ -220,9 +224,11 @@ Parallelism ends at review. Process one issue at a time through the full guarded
 
 Never review or merge two fleet issues concurrently. A failed issue does not authorize weakening safeguards for the others.
 
-If the repair cap is exhausted or founder authority is rejected while a worker is bound, stop or abandon the exact native dispatch using its receipt, unbind that exact dispatch, release the parked lease, and preserve the worktree for recovery. Never leave a terminal parked row with an active native binding.
+If the repair cap is exhausted or founder authority is rejected, stage the shared retrospective while evidence is accessible, keeping a resumable park pending. Finalize only a verified terminal attempt before evidence teardown. If a worker is bound, stop or abandon the exact native dispatch using its receipt, unbind that exact dispatch, release the parked lease, and preserve the worktree for recovery. Never leave a terminal parked row with an active native binding.
 
 ## Completion, unbinding, and cleanup
+
+After merge is verified, automatically finalize the [shared retrospective](../orca-flow/references/learning-retrospective.md) **for that issue** before cleanup or review-chat deletion. Also capture blocked, failed and explicitly abandoned terminal attempts before their evidence teardown; a resumable pause stays pending. On storage/analysis failure report incomplete capture and retain the durable retry record or affected evidence; never undo a merge, weaken delivery gates or hold a lease indefinitely.
 
 After merge is verified and the worker is terminal:
 
@@ -236,4 +242,4 @@ Cleanup delegates worktree/branch removal to `orca worktree rm --delete-branch`;
 
 Delete only the fresh review chats created by this coordinator using guarded `review-delete` identity files. Do not bulk-delete browser state.
 
-Finish the native run only after every Task is terminal or explicitly abandoned with evidence. Report per issue: task, dispatch, PR, merged SHA or blocker, gate, review, exact-head, unbind, and cleanup receipts.
+Finish the native run only after every Task is terminal or explicitly abandoned with evidence. Report per issue: task, dispatch, PR, merged SHA or blocker, gate, review, exact-head, unbind, and cleanup receipts. Include each learning receipt/status, recurrence/proposal-only or insufficient-evidence result, compact retrospective, proposed next action/component/repository (or no actionable lesson), and durable retry reference. Never replace per-issue records with one fleet aggregate.

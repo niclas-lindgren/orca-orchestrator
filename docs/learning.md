@@ -4,10 +4,42 @@ The learning layer is **not a self-modifying agent**. It preserves bounded, stru
 from issue delivery, groups repeated findings, and emits investigation proposals. It never
 launches workers, creates issues, changes permissions, edits code, bypasses gates or merges PRs.
 
-## Record a terminal run
+## Automatic shared retrospective
 
-Run from the repository that owns the issue. The coordinator should record verified facts after
-a merged PR or a documented blocker. Write a temporary JSON file outside the checkout:
+Flow and fleet now use one [shared retrospective contract](../skills/orca-flow/references/learning-retrospective.md).
+The active worker automatically calls `GUARD auto retrospective --input FILE` at implementation
+handoff with a **pending** outcome. The coordinator calls the same operation after verifying each
+terminal issue outcome, before evidence teardown. No operator learning command or separate
+proposer session is needed. Fleet records are per issue, not per wave.
+
+The version-1 bounded packet includes stable issue-run identity, known implementation SHA,
+sanitized evidence digests, review dispositions, facts versus hypotheses, compact lesson/blocker
+keys and a proposed next action/component. Unknown measurements stay null. Disputed/retracted
+claims remain visible but are excluded from recurrence. Merged outcomes are checked against the
+exact GitHub PR head, target repository/default branch and merge SHA; non-merge outcomes are
+explicitly **coordinator-attested**, not independently verified by the helper.
+
+Before SQLite writes, capture persists an immutable, fsynced retry packet outside issue worktrees
+under the main checkout's `stateDir/retrospective-retry/`. Terminal observation and retrospective
+metadata commit atomically; exact retries are idempotent and conflicts refuse overwrite. Terminal
+capture automatically returns the current report and bounded proposal-only recurrence analysis,
+or `INSUFFICIENT_EVIDENCE`. The receipt includes package version, completeness, durable reference
+and `CANDIDATE_ONLY` knowledge status. Retry that exact file through the same operation after
+storage/restart failures. Retain affected evidence on incomplete capture; never weaken gates,
+reverse a completed merge or hold a lease indefinitely for learning.
+
+This is automatic **skill-procedure** integration, not an always-on lifecycle listener. Missing or
+killed invocations, authoritative non-merge ingestion and a registered-run coverage denominator
+remain #16 work, coordinated with draft PR #13. A pending capture is not a terminal observation;
+zero stored observations does not establish zero failures or complete coverage. Live controlled
+flow/fleet evidence and independent exact-head review are still required for #15 completion.
+
+## Low-level terminal recording (diagnostics and compatibility)
+
+`learn record` remains available for controlled tooling and historical integrations, but is not the
+normal flow/fleet completion path. It does not verify a supplied terminal claim. Run from the
+repository that owns the issue. Record only verified facts after a merged PR or a terminal blocker,
+not a resumable pause. Write a temporary JSON file outside the checkout:
 
 ```json
 {
@@ -28,7 +60,9 @@ For a run stopped before a commit, omit `headSha`. `costUsd` may be omitted if u
 Only record `durationMs` if measured; otherwise omit it and leave the average unknown.
 Use **one terminal observation per unique run ID**. An exact retry is idempotent; a changed
 observation with an existing run ID is refused (`RUN_CONFLICT`).
-A new terminal attempt needs a new run ID.
+A new terminal attempt needs a new run ID. Adoption and same-Task recovery retain the original
+learning identity; do not substitute a new lease fencing run ID. `abandoned` is also a supported
+terminal outcome, distinct from failed and from a resumable pause.
 
 ```sh
 orca-orchestrator learn record --input /tmp/orca-run.json

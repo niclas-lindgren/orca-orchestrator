@@ -114,8 +114,12 @@ See [AGENTS.md](AGENTS.md) for the required release checklist and publication bo
 
 ## Learning pilot
 
-The coordinating session should submit one sanitized observation per completed or blocked
-issue-run (the `orca-flow` skill explains when). The engine deliberately does not infer success
+Flow and fleet automatically invoke the same [bounded retrospective](skills/orca-flow/references/learning-retrospective.md)
+at implementation handoff (pending), then once per verified terminal issue before evidence teardown.
+`GUARD auto retrospective` stages durable retry evidence, records terminal observations idempotently
+and returns local recurrence/proposal-only analysis without asking the operator to run learning.
+This is skill-procedure integration, not proof of automatic lifecycle capture or fleet coverage;
+non-merge evidence remains coordinator-attested. The engine deliberately does not infer success
 from a worker claim or substitute for independent review. A separate improvement agent may
 consume `learn propose`, but promotion requires independent evaluations and the existing review
 and authority gates. The initial release does not automate those downstream steps.
