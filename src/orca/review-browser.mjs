@@ -94,8 +94,10 @@ function focus(exec, cwd, pageId, projectId = reviewProjectId()) {
   return { ok: true, url: found.tab.url };
 }
 
-function snapshot(exec, cwd, pageId, expectedUrl) {
-  const snap = orca(exec, cwd, ["snapshot", "--page", pageId, ...(expectedUrl ? ["--expect-url", expectedUrl] : [])]);
+// Orca's `snapshot` command does not accept `--expect-url` (it is read-only); the URL guard is applied to
+// every acting command (`fill`, `click`) and to `eval`. The page URL is re-checked by callers via focus().
+function snapshot(exec, cwd, pageId) {
+  const snap = orca(exec, cwd, ["snapshot", "--page", pageId]);
   if (snap.error) return browserFailure("SNAPSHOT_FAILED", snap);
   const refs = Object.entries(snap.value.refs ?? {}).map(([ref, v]) => ({ ref, ...v }));
   return {
@@ -155,7 +157,7 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
   // The page is still loading right after create; poll for the composer before giving up.
   let snap;
   for (let i = 0; i < attempts; i += 1) {
-    snap = snapshot(exec, repoRoot, pageId, focused.url);
+    snap = snapshot(exec, repoRoot, pageId);
     if (!snap.ok) return snap;
     if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
@@ -258,7 +260,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
         messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash)) {
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
     }
-    const before = snapshot(exec, repoRoot, pageId, focused.url);
+    const before = snapshot(exec, repoRoot, pageId);
     if (!before.ok) return before;
     const composer = findRef(before.refs, "textbox", composerNames());
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
@@ -270,7 +272,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
-    const after = snapshot(exec, repoRoot, pageId, focused.url);
+    const after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
     const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
     if (!send) return refuse("SEND_MISSING", after.origin);
@@ -448,7 +450,7 @@ export function reviewDelete({
   }
 
   const step = (needRole, needNames, resolve) => {
-    const page = snapshot(exec, repoRoot, pageId, focused.url);
+    const page = snapshot(exec, repoRoot, pageId);
     if (!page.ok) return page;
     const names = Array.isArray(needNames) ? needNames : [needNames];
     const ref = resolve?.(page) ?? names.map((name) => refByName(page.refs, needRole, name)).find(Boolean);
