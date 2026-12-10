@@ -143,6 +143,14 @@ export function captureRetrospective(input, { repoRoot, exec = (cmd, args, cwd) 
     } else {
       db.prepare("INSERT INTO learning_retrospectives(repo,run_id,phase,payload) VALUES(?,?,?,?) ON CONFLICT(repo,run_id,phase) DO UPDATE SET payload=excluded.payload").run(repo, packet.runId, packet.phase, payload);
     }
+    // Identity check: a handoff for this issue under a different learning id with no terminal record is
+    // an orphan (the lesson it staged can never be tied to an outcome). Informational only: a truly new
+    // attempt legitimately gets a new id, so this never refuses the capture.
+    const unresolvedHandoffs = db.prepare(
+      `SELECT h.run_id AS runId FROM learning_retrospectives h
+       WHERE h.repo=? AND h.phase='handoff' AND h.run_id<>? AND json_extract(h.payload,'$.issue')=?
+         AND NOT EXISTS (SELECT 1 FROM learning_retrospectives t WHERE t.repo=h.repo AND t.run_id=h.run_id AND t.phase='terminal')
+       ORDER BY h.run_id LIMIT 8`).all(repo, packet.runId, packet.issue).map((r) => r.runId);
     db.exec("COMMIT");
     transactionOpen = false;
     const analysis = packet.phase === "terminal" ? learningProposals(db, repo, { limit: 5 }) : null;
@@ -155,6 +163,8 @@ export function captureRetrospective(input, { repoRoot, exec = (cmd, args, cwd) 
       terminal: packet.phase === "terminal", retryFile, evidenceDigest: digest(payload),
       verification: verifiedMerge ? { source: "github", ...verifiedMerge } : { source: "coordinator-attested", independentlyVerified: false },
       retrospective: compact, knowledgeStatus: "CANDIDATE_ONLY",
+      ...(unresolvedHandoffs.length ? { identityWarning: { code: "UNRESOLVED_HANDOFF_OTHER_RUN_ID", unresolvedHandoffs,
+        detail: "This issue has a staged handoff under a different learning runId with no terminal record. Reuse that runId for the same attempt (adoption and same-Task retry keep it); a new id is correct only for a truly new delivery attempt." } } : {}),
       nextAction: { ...packet.nextAction, targetRepo: repo },
       analysis: analysis ? { status: analysis.proposals.length ? "PROPOSALS_ONLY" : "INSUFFICIENT_EVIDENCE", ...analysis } : { status: "PENDING_OUTCOME" },
       report: packet.phase === "terminal" ? learningReport(db, repo, { limit: 10 }) : null };
