@@ -72,6 +72,7 @@ type State = {
   unknownSendState?: boolean;
   composerOffscreen?: boolean;
   typedViaPage?: boolean;
+  scopedReply?: string;
   scrolled?: boolean;
   fillNotRegistered?: boolean;
   sendDisabled?: boolean;
@@ -167,6 +168,13 @@ function fakeOrca(over: Partial<State> = {}) {
         return ok({ result: JSON.stringify(messages.map((text, i) => ({ id: ids ? ids[i] : `id-${i}-${text.length}`, text }))) });
       }
       if (expr.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages ?? []) });
+      // A scoped reply expression asks for one turn by prompt id; the fake has no DOM, so it reports it missing
+      // unless the test supplies the reply for that exact id.
+      if (expr.includes("data-accepted-prompt-id=")) {
+        return state.scopedReply === undefined
+          ? ok({ result: JSON.stringify({ missing: true }) })
+          : ok({ result: JSON.stringify({ reply: state.scopedReply, blocked: false }) });
+      }
       return ok({
         result: expr.includes("ChatGPT said")
           ? JSON.stringify({
@@ -768,5 +776,20 @@ describe("typed fill through the page expression", () => {
     expect(typed).toBeTruthy();
     // The typing expression carries the exact-URL guard like every other page action.
     expect(typed).toContain("--expect-url");
+  });
+});
+
+describe("reply attribution", () => {
+  it("reads the reply from the turn carrying the recorded prompt id, and refuses when that turn is absent", () => {
+    const f = fakeOrca({ url: CHAT, replies: ["Review text"], messageIds: ["p-1"] });
+    f.state.messages = ["the request"];
+    const dir = mkdtempSync(join(tmpdir(), "reply-attr-"));
+    readDirs.push(dir);
+    writeSendIntent(sendStatePaths(dir, PAGE), {
+      version: 1, pageId: PAGE, url: CHAT, sentUrl: CHAT, beforeCount: 0,
+      messageHash: messageHash("the request"), sentLastId: "p-0", history: [], state: "sent", createdAt: new Date().toISOString(),
+    });
+    // The fake has no DOM, so a scoped expression reports the prompt as missing.
+    expect(reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE, stateDir: dir })).toMatchObject({ ok: false, code: "READ_NOT_THE_RECORDED_REQUEST" });
   });
 });

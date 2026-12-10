@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
@@ -531,13 +532,19 @@ describe("click persistence and read attribution (review of 9fc26ed)", () => {
     expect(reviewRead({ repoRoot: "/repo", pageId: "p", exec: f.exec, stateDir: dir })).toMatchObject({ ok: false, code: "READ_NOT_THE_RECORDED_REQUEST" });
   });
 
-  it("stops when the click outcome cannot be recorded", () => {
+  it("stops when the click outcome cannot be recorded, even though the click happened", () => {
     const f = browser();
-    const blocker = join(stateDir, "blocker");
-    writeFileSync(blocker, "x");
-    // A path under a regular file cannot be created, so the intent write fails after the click.
-    const r = reviewSend({ ...options(f), stateDir: join(blocker, "state") });
+    const dir = join(stateDir, "late-failure");
+    const record = sendStatePaths(dir, "p").record;
+    const base = f.exec;
+    const exec = ((command: string, args: string[], cwd: string) => {
+      const r = base(command, args, cwd);
+      // Let the pre-click intent write succeed, then make the post-click write fail (the record path becomes a dir).
+      if (args[0] === "click") mkdirSync(record, { recursive: true });
+      return r;
+    }) as never;
+    const r = reviewSend({ ...options(f), stateDir: dir, exec });
     expect(r).toMatchObject({ ok: false, code: "SEND_STATE_UNAVAILABLE" });
-    expect(JSON.stringify(r)).toContain("Send state could not be safely read or written");
+    expect(f.state.clicks).toBe(1);
   });
 });

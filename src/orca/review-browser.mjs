@@ -248,6 +248,17 @@ function firstMessageResult(value) {
   }
 }
 
+// The assistant text is read from the turn that carries the recorded prompt id, so a reply to an earlier request in
+// the same conversation cannot be mistaken for this one.
+const REPLY_JS_FOR = (promptId) => `(() => {
+  const p = document.querySelector('main [data-accepted-prompt-id="${promptId}"]');
+  if (!p) return JSON.stringify({ missing: true });
+  const turn = p.closest('[data-virtualized-turn], article, [data-testid^="conversation-turn"]') || p.parentElement;
+  const m = turn ? (turn.innerText || '') : '';
+  const i = m.lastIndexOf('ChatGPT said:');
+  return JSON.stringify({ reply: i < 0 ? '' : m.slice(i), blocked: /cloudflare_challenge|verify you are human/i.test(m || '') });
+})()`;
+
 const REPLY_JS =
   "(() => { const m = document.querySelector('main')?.innerText || ''; const i = m.lastIndexOf('ChatGPT said:'); return JSON.stringify({ reply: i < 0 ? '' : m.slice(i), blocked: /cloudflare_challenge|verify you are human/i.test(m) }); })()";
 
@@ -443,6 +454,10 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   }
   const submitted = messageEntries(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
+  const lastEntry = submitted.entries.at(-1);
+  if (intent.sentLastId && lastEntry?.id && lastEntry.id !== intent.sentLastId) {
+    return refuse("SEND_UNCONFIRMED", "The conversation's newest prompt is not the one this page recorded as submitted; do not resend.");
+  }
   if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
@@ -660,7 +675,8 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
     return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
   }
   if (sent.ok) {
-    writeSendIntent(paths, { ...intent, click: "ok", state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}), ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
+    // The click outcome stays what it was: a confirmed delivery after an errored click is still an errored click.
+    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}), ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
     return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
   }
   // Persist the click outcome whatever happened next: if the page never reconciled, this still records that the send
@@ -757,10 +773,14 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, st
   if (intent.beforeLastId && last.id && last.id === intent.beforeLastId) {
     return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not show a prompt submitted after the recorded baseline; its reply cannot be attributed to this request.");
   }
-  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
+  const promptId = typeof intent.sentLastId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(intent.sentLastId) ? intent.sentLastId : null;
+  const reply = evaluate(exec, repoRoot, pageId, promptId ? REPLY_JS_FOR(promptId) : REPLY_JS, found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
   try { parsed = JSON.parse(reply.text); } catch { return refuse("EVAL_FAILED", "Unreadable page text"); }
+  if (parsed.missing) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not render the prompt this page recorded, so its reply cannot be attributed to that request.");
+  }
   if (parsed.blocked) {
     return refuse("BROWSER_CHALLENGE", "ChatGPT shows a Cloudflare/human check; complete it in the hosting browser, then reconcile the existing request. Do not resend blindly.");
   }
