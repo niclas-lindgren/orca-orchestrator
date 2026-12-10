@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
@@ -275,8 +275,7 @@ describe("post-click confirmation (ChatGPT navigates and hydrates after Send)", 
       if (args[0] === "click") { f.state.transientReads = 2; f.state.hydrateAfterReads = 2; }
       return r;
     }) as never;
-    const r = reviewSend({ ...options(f), exec });
-    expect(r).toMatchObject({ ok: true, submission: "confirmed", url: CHAT });
+    expect(reviewSend({ ...options(f), exec })).toMatchObject({ ok: true, submission: "confirmed", url: CHAT });
     expect(f.state.clicks).toBe(1);
   });
 
@@ -465,23 +464,503 @@ describe("virtualized conversations", () => {
   it("uses the stable per-message id, not a rendered count, to prove a new submission", () => {
     const f = browser();
     const dir = join(stateDir, "virt");
-    // A conversation that already renders only its last prompt: the first request is a fresh send from the landing page.
-    f.state.messages = ["an older request"];
-    f.state.renderWindow = 1;
+    f.state.renderWindow = 1;  // a long conversation that renders only its newest prompt
     expect(reviewSend({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: true, submission: "confirmed" });
     // The rendered window keeps only the newest prompt, so the count never grows; the id does.
     expect(reviewSend({ ...options(f), stateDir: dir, message: "a follow-up review request" })).toMatchObject({ ok: true, submission: "confirmed" });
     expect(JSON.parse(readFileSync(sendStatePaths(dir, "p").record, "utf8"))).toMatchObject({ state: "sent" });
   });
 
-  it("still refuses when the rendered last prompt is not the request being confirmed", () => {
+  it("still refuses when the rendered newest prompt is not the recorded one", () => {
     const f = browser();
     const dir = join(stateDir, "virt2");
-    f.state.messages = ["an older request"];
     f.state.renderWindow = 1;
     expect(reviewSend({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: true });
     f.state.messages = ["a different request"];
-    expect(reviewReconcile({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(reviewRead({ repoRoot: "/repo", pageId: "p", exec: f.exec, stateDir: dir })).toMatchObject({ ok: false, code: "READ_NOT_THE_RECORDED_REQUEST" });
+  });
+});
+
+describe("whitespace-insensitive confirmation for the current ChatGPT rendering", () => {
+  const msg = "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.";
+  const showing = (f: ReturnType<typeof browser>, displayed: string) => ((command: string, args: string[]) => {
+    const r = f.exec(command, args);
+    // After Send the page shows the delivered prompt with its own whitespace.
+    if (args[0] === "click") f.state.messages = [displayed];
+    return r;
+  }) as never;
+
+  it("confirms a delivered request whose displayed text lost blank lines or gained link line breaks", () => {
+    const f = browser();
+    const r = reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph.") });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "sent", looseHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  it("does not confirm a different request, even with matching shape", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #2 (\nhttps://example.com/pull/2\n)\nSecond paragraph.") })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+});
+
+describe("structured submitted-user evidence", () => {
+  it("reads the prompt in ChatGPT's virtualized-turn layout and ignores the assistant response", () => {
+    const dom = new JSDOM('<main><div data-virtualized-turn=""><div data-turn-key="t1"><div data-talvt-turn-state="complete"><h4 data-conversation-role="user">You said:</h4><div data-accepted-prompt-id="t1"><div class="whitespace-pre-wrap">review\nhead</div></div><div data-chatgpt-assistant-response="">ChatGPT said: fine</div></div></div></div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+    const turn = new JSDOM('<main><div data-virtualized-turn="" style="contain: size"></div></main>');
+    expect(submittedUserMessages(turn.window.document)).toEqual([]);
+    turn.window.close();
+    const header = new JSDOM('<header><div class="truncate">request title</div></header><main></main>');
+    expect(submittedUserMessages(header.window.document)).toEqual([]);
+    header.window.close();
+  });
+
+  it("does not count nested bubble selectors or assistant text as additional user messages", () => {
+    const dom = new JSDOM('<main><div data-message-author-role="user"><div data-user-message-bubble="true"><div class="whitespace-pre-wrap">review\nhead</div></div></div><div data-message-author-role="assistant">not user</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+  });
+
+  it("supports the user-bubble layout and does not use unstructured page text as evidence", () => {
+    const dom = new JSDOM('<main>You said: old text<div data-user-message-bubble="true">request</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["request"]);
+    dom.window.document.querySelector("main")!.innerHTML = "You said: request";
+    expect(submittedUserMessages(dom.window.document)).toEqual([]);
+    dom.window.close();
+  });
+});
+
+describe("send evidence when the page is not ready or the click fails", () => {
+  it("refuses a disabled Send before clicking and says why nothing was sent", () => {
+    const f = browser();
+    (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
+    const r = reviewSend(options(f));
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(JSON.stringify(r)).toContain("nothing was clicked, so nothing was sent");
+    expect(f.state.clicks).toBe(0);
+    // The draft is filled first, because filling is what normally enables Send.
+    expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
+  });
+
+  it("reports a failed click as unconfirmed, with the draft evidence, and never clicks twice", () => {
+    // A first request is never attributed to a conversation after a click error.
+    const first = browser(); first.state.afterClickError = "browser_error"; first.state.suppressSubmit = true;
+    expect(reviewSend(options(first))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
+    expect(first.state.clicks).toBe(1);
+    // Once a request is confirmed, a later click error keeps the draft evidence for the operator.
+    const f = browser();
+    const dir = join(stateDir, "second");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "first" })).toMatchObject({ ok: true, submission: "confirmed" });
+    f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
+    const r = reviewSend({ ...options(f), stateDir: dir, message: "second" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error", evidence: { clickError: "browser_error", draftMatchesRequest: true } });
+    expect(r.detail).toContain("suggests it was not submitted");
+    expect(f.state.clicks).toBe(2);
+  });
+
+  it("accepts the exact earlier request file to prove a legacy baseline, and still refuses a wrong one", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: "first request" })).toMatchObject({ ok: true });
+    // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
+    const path = sendStatePaths(stateDir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    f.state.messages = ["first\nrequest"];
+    expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "first request" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("submission identity is not weakened (PR #38 review 3)", () => {
+  it("never treats a whitespace-only difference between different words or numbers as the same request", () => {
+    const pairs: Array<[string, string]> = [["Review issue 12 34", "Review issue 1234"], ["Review a b", "Review ab"], ["x = 1 2", "x = 12"], ["- Do not merge", "- Donotmerge"], ["Check access token", "Check accesstoken"]];
+    for (const [i, [sent, shown]] of pairs.entries()) {
+      const f = browser();
+      const exec = ((command: string, args: string[]) => {
+        const r = f.exec(command, args);
+        if (args[0] === "click") f.state.messages = [shown];
+        return r;
+      }) as never;
+      expect(reviewSend({ ...options(f), stateDir: join(stateDir, `case-${i}`), message: sent, exec })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    }
+  });
+
+  it("still confirms renderer-only formatting changes around links and paragraph breaks", () => {
+    const f = browser();
+    const exec = ((command: string, args: string[]) => {
+      const r = f.exec(command, args);
+      if (args[0] === "click") f.state.messages = ["Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph."];
+      return r;
+    }) as never;
+    expect(reviewSend({ ...options(f), message: "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.", exec })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("refuses to attribute a first request whose recorded intent did not start on the project landing page", () => {
+    const f = browser();
+    const dir = join(stateDir, "landing");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "review" })).toMatchObject({ ok: true });
+    // Rewrite the intent as if it had been recorded from a conversation page instead of the landing page.
+    const path = sendStatePaths(dir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, state: "attempted", url: CHAT, sentUrl: undefined }));
+    const r = reviewReconcile({ ...options(f), stateDir: dir, message: "review" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(JSON.stringify(r)).toContain("landing page");
+  });
+
+  it("fails closed when a click error lands on an existing conversation with the same request (first send)", () => {
+    const f = browser();
+    const base = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      // The click fails and the page navigates to an older conversation that already holds this exact text.
+      if (args[0] === "click") { f.state.clicks += 1; f.state.messages = ["review"]; f.state.url = CHAT; return { status: 1, stdout: "", stderr: "click failed" }; }
+      return base(command, args);
+    }) as never;
+    const r = reviewSend({ ...options(f), exec });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    // The click errored, so no conversation is attributed: the page url is reported, not claimed as the chat.
+    expect(r.code).toBe("SEND_UNCONFIRMED");
+    expect(f.state.clicks).toBe(1);
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+  });
+});
+
+describe("prompt entries carry a stable id", () => {
+  it("finds the id on the prompt container or an enclosing turn, for both layouts", () => {
+    // Current layout: the prompt container carries the id; an enclosing turn id is used if it does not.
+    const turn = new JSDOM('<main><div data-accepted-prompt-id="msg-2"><div class="whitespace-pre-wrap">two</div></div><div data-turn-key="t1" data-message-id="msg-1"><div data-accepted-prompt-id=""><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(turn.window.document)).toEqual([{ id: "msg-2", text: "two" }, { id: "msg-1", text: "one" }]);
+    turn.window.close();
+    const older = new JSDOM('<main><div data-message-id="m1"><div data-message-author-role="user"><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(older.window.document)).toEqual([{ id: "m1", text: "one" }]);
+    older.window.close();
+    const bare = new JSDOM('<main><div data-message-author-role="user"><div class="whitespace-pre-wrap">x</div></div></main>');
+    expect(submittedPromptEntries(bare.window.document)).toEqual([{ id: null, text: "x" }]);
+    bare.window.close();
+  });
+});
+
+describe("whitespace-insensitive confirmation for the current ChatGPT rendering", () => {
+  const msg = "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.";
+  const showing = (f: ReturnType<typeof browser>, displayed: string) => ((command: string, args: string[]) => {
+    const r = f.exec(command, args);
+    // After Send the page shows the delivered prompt with its own whitespace.
+    if (args[0] === "click") f.state.messages = [displayed];
+    return r;
+  }) as never;
+
+  it("confirms a delivered request whose displayed text lost blank lines or gained link line breaks", () => {
+    const f = browser();
+    const r = reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph.") });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "sent", looseHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  it("does not confirm a different request, even with matching shape", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #2 (\nhttps://example.com/pull/2\n)\nSecond paragraph.") })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+});
+
+describe("structured submitted-user evidence", () => {
+  it("reads the prompt in ChatGPT's virtualized-turn layout and ignores the assistant response", () => {
+    const dom = new JSDOM('<main><div data-virtualized-turn=""><div data-turn-key="t1"><div data-talvt-turn-state="complete"><h4 data-conversation-role="user">You said:</h4><div data-accepted-prompt-id="t1"><div class="whitespace-pre-wrap">review\nhead</div></div><div data-chatgpt-assistant-response="">ChatGPT said: fine</div></div></div></div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+    const turn = new JSDOM('<main><div data-virtualized-turn="" style="contain: size"></div></main>');
+    expect(submittedUserMessages(turn.window.document)).toEqual([]);
+    turn.window.close();
+    const header = new JSDOM('<header><div class="truncate">request title</div></header><main></main>');
+    expect(submittedUserMessages(header.window.document)).toEqual([]);
+    header.window.close();
+  });
+
+  it("does not count nested bubble selectors or assistant text as additional user messages", () => {
+    const dom = new JSDOM('<main><div data-message-author-role="user"><div data-user-message-bubble="true"><div class="whitespace-pre-wrap">review\nhead</div></div></div><div data-message-author-role="assistant">not user</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+  });
+
+  it("supports the user-bubble layout and does not use unstructured page text as evidence", () => {
+    const dom = new JSDOM('<main>You said: old text<div data-user-message-bubble="true">request</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["request"]);
+    dom.window.document.querySelector("main")!.innerHTML = "You said: request";
+    expect(submittedUserMessages(dom.window.document)).toEqual([]);
+    dom.window.close();
+  });
+});
+
+describe("send evidence when the page is not ready or the click fails", () => {
+  it("refuses a disabled Send before clicking and says why nothing was sent", () => {
+    const f = browser();
+    (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
+    const r = reviewSend(options(f));
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(JSON.stringify(r)).toContain("nothing was clicked, so nothing was sent");
+    expect(f.state.clicks).toBe(0);
+    // The draft is filled first, because filling is what normally enables Send.
+    expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
+  });
+
+  it("reports a failed click as unconfirmed, with the draft evidence, and never clicks twice", () => {
+    // A first request is never attributed to a conversation after a click error.
+    const first = browser(); first.state.afterClickError = "browser_error"; first.state.suppressSubmit = true;
+    expect(reviewSend(options(first))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
+    expect(first.state.clicks).toBe(1);
+    // Once a request is confirmed, a later click error keeps the draft evidence for the operator.
+    const f = browser();
+    const dir = join(stateDir, "second");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "first" })).toMatchObject({ ok: true, submission: "confirmed" });
+    f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
+    const r = reviewSend({ ...options(f), stateDir: dir, message: "second" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error", evidence: { clickError: "browser_error", draftMatchesRequest: true } });
+    expect(r.detail).toContain("suggests it was not submitted");
+    expect(f.state.clicks).toBe(2);
+  });
+
+  it("accepts the exact earlier request file to prove a legacy baseline, and still refuses a wrong one", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: "first request" })).toMatchObject({ ok: true });
+    // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
+    const path = sendStatePaths(stateDir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    f.state.messages = ["first\nrequest"];
+    expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "first request" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("submission identity is not weakened (PR #38 review 3)", () => {
+  it("never treats a whitespace-only difference between different words or numbers as the same request", () => {
+    const pairs: Array<[string, string]> = [["Review issue 12 34", "Review issue 1234"], ["Review a b", "Review ab"], ["x = 1 2", "x = 12"], ["- Do not merge", "- Donotmerge"], ["Check access token", "Check accesstoken"]];
+    for (const [i, [sent, shown]] of pairs.entries()) {
+      const f = browser();
+      const exec = ((command: string, args: string[]) => {
+        const r = f.exec(command, args);
+        if (args[0] === "click") f.state.messages = [shown];
+        return r;
+      }) as never;
+      expect(reviewSend({ ...options(f), stateDir: join(stateDir, `case-${i}`), message: sent, exec })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    }
+  });
+
+  it("still confirms renderer-only formatting changes around links and paragraph breaks", () => {
+    const f = browser();
+    const exec = ((command: string, args: string[]) => {
+      const r = f.exec(command, args);
+      if (args[0] === "click") f.state.messages = ["Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph."];
+      return r;
+    }) as never;
+    expect(reviewSend({ ...options(f), message: "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.", exec })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("refuses to attribute a first request whose recorded intent did not start on the project landing page", () => {
+    const f = browser();
+    const dir = join(stateDir, "landing");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "review" })).toMatchObject({ ok: true });
+    // Rewrite the intent as if it had been recorded from a conversation page instead of the landing page.
+    const path = sendStatePaths(dir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, state: "attempted", url: CHAT, sentUrl: undefined }));
+    const r = reviewReconcile({ ...options(f), stateDir: dir, message: "review" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(JSON.stringify(r)).toContain("landing page");
+  });
+
+  it("fails closed when a click error lands on an existing conversation with the same request (first send)", () => {
+    const f = browser();
+    const base = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      // The click fails and the page navigates to an older conversation that already holds this exact text.
+      if (args[0] === "click") { f.state.clicks += 1; f.state.messages = ["review"]; f.state.url = CHAT; return { status: 1, stdout: "", stderr: "click failed" }; }
+      return base(command, args);
+    }) as never;
+    const r = reviewSend({ ...options(f), exec });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    // The click errored, so no conversation is attributed: the page url is reported, not claimed as the chat.
+    expect(r.code).toBe("SEND_UNCONFIRMED");
+    expect(f.state.clicks).toBe(1);
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+  });
+});
+
+describe("prompt entries carry a stable id", () => {
+  it("finds the id on the prompt container or an enclosing turn, for both layouts", () => {
+    // Current layout: the prompt container carries the id; an enclosing turn id is used if it does not.
+    const turn = new JSDOM('<main><div data-accepted-prompt-id="msg-2"><div class="whitespace-pre-wrap">two</div></div><div data-turn-key="t1" data-message-id="msg-1"><div data-accepted-prompt-id=""><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(turn.window.document)).toEqual([{ id: "msg-2", text: "two" }, { id: "msg-1", text: "one" }]);
+    turn.window.close();
+    const older = new JSDOM('<main><div data-message-id="m1"><div data-message-author-role="user"><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(older.window.document)).toEqual([{ id: "m1", text: "one" }]);
+    older.window.close();
+    const bare = new JSDOM('<main><div data-message-author-role="user"><div class="whitespace-pre-wrap">x</div></div></main>');
+    expect(submittedPromptEntries(bare.window.document)).toEqual([{ id: null, text: "x" }]);
+    bare.window.close();
+  });
+});
+
+describe("whitespace-insensitive confirmation for the current ChatGPT rendering", () => {
+  const msg = "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.";
+  const showing = (f: ReturnType<typeof browser>, displayed: string) => ((command: string, args: string[]) => {
+    const r = f.exec(command, args);
+    // After Send the page shows the delivered prompt with its own whitespace.
+    if (args[0] === "click") f.state.messages = [displayed];
+    return r;
+  }) as never;
+
+  it("confirms a delivered request whose displayed text lost blank lines or gained link line breaks", () => {
+    const f = browser();
+    const r = reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph.") });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "sent", looseHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  it("does not confirm a different request, even with matching shape", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #2 (\nhttps://example.com/pull/2\n)\nSecond paragraph.") })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+});
+
+describe("structured submitted-user evidence", () => {
+  it("reads the prompt in ChatGPT's virtualized-turn layout and ignores the assistant response", () => {
+    const dom = new JSDOM('<main><div data-virtualized-turn=""><div data-turn-key="t1"><div data-talvt-turn-state="complete"><h4 data-conversation-role="user">You said:</h4><div data-accepted-prompt-id="t1"><div class="whitespace-pre-wrap">review\nhead</div></div><div data-chatgpt-assistant-response="">ChatGPT said: fine</div></div></div></div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+    const turn = new JSDOM('<main><div data-virtualized-turn="" style="contain: size"></div></main>');
+    expect(submittedUserMessages(turn.window.document)).toEqual([]);
+    turn.window.close();
+    const header = new JSDOM('<header><div class="truncate">request title</div></header><main></main>');
+    expect(submittedUserMessages(header.window.document)).toEqual([]);
+    header.window.close();
+  });
+
+  it("does not count nested bubble selectors or assistant text as additional user messages", () => {
+    const dom = new JSDOM('<main><div data-message-author-role="user"><div data-user-message-bubble="true"><div class="whitespace-pre-wrap">review\nhead</div></div></div><div data-message-author-role="assistant">not user</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+  });
+
+  it("supports the user-bubble layout and does not use unstructured page text as evidence", () => {
+    const dom = new JSDOM('<main>You said: old text<div data-user-message-bubble="true">request</div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["request"]);
+    dom.window.document.querySelector("main")!.innerHTML = "You said: request";
+    expect(submittedUserMessages(dom.window.document)).toEqual([]);
+    dom.window.close();
+  });
+});
+
+describe("send evidence when the page is not ready or the click fails", () => {
+  it("refuses a disabled Send before clicking and says why nothing was sent", () => {
+    const f = browser();
+    (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
+    const r = reviewSend(options(f));
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(JSON.stringify(r)).toContain("nothing was clicked, so nothing was sent");
+    expect(f.state.clicks).toBe(0);
+    // The draft is filled first, because filling is what normally enables Send.
+    expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
+  });
+
+  it("reports a failed click as unconfirmed, with the draft evidence, and never clicks twice", () => {
+    // A first request is never attributed to a conversation after a click error.
+    const first = browser(); first.state.afterClickError = "browser_error"; first.state.suppressSubmit = true;
+    expect(reviewSend(options(first))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
+    expect(first.state.clicks).toBe(1);
+    // Once a request is confirmed, a later click error keeps the draft evidence for the operator.
+    const f = browser();
+    const dir = join(stateDir, "second");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "first" })).toMatchObject({ ok: true, submission: "confirmed" });
+    f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
+    const r = reviewSend({ ...options(f), stateDir: dir, message: "second" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error", evidence: { clickError: "browser_error", draftMatchesRequest: true } });
+    expect(r.detail).toContain("suggests it was not submitted");
+    expect(f.state.clicks).toBe(2);
+  });
+
+  it("accepts the exact earlier request file to prove a legacy baseline, and still refuses a wrong one", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: "first request" })).toMatchObject({ ok: true });
+    // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
+    const path = sendStatePaths(stateDir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    f.state.messages = ["first\nrequest"];
+    expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "first request" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("submission identity is not weakened (PR #38 review 3)", () => {
+  it("never treats a whitespace-only difference between different words or numbers as the same request", () => {
+    const pairs: Array<[string, string]> = [["Review issue 12 34", "Review issue 1234"], ["Review a b", "Review ab"], ["x = 1 2", "x = 12"], ["- Do not merge", "- Donotmerge"], ["Check access token", "Check accesstoken"]];
+    for (const [i, [sent, shown]] of pairs.entries()) {
+      const f = browser();
+      const exec = ((command: string, args: string[]) => {
+        const r = f.exec(command, args);
+        if (args[0] === "click") f.state.messages = [shown];
+        return r;
+      }) as never;
+      expect(reviewSend({ ...options(f), stateDir: join(stateDir, `case-${i}`), message: sent, exec })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    }
+  });
+
+  it("still confirms renderer-only formatting changes around links and paragraph breaks", () => {
+    const f = browser();
+    const exec = ((command: string, args: string[]) => {
+      const r = f.exec(command, args);
+      if (args[0] === "click") f.state.messages = ["Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph."];
+      return r;
+    }) as never;
+    expect(reviewSend({ ...options(f), message: "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.", exec })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("refuses to attribute a first request whose recorded intent did not start on the project landing page", () => {
+    const f = browser();
+    const dir = join(stateDir, "landing");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "review" })).toMatchObject({ ok: true });
+    // Rewrite the intent as if it had been recorded from a conversation page instead of the landing page.
+    const path = sendStatePaths(dir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, state: "attempted", url: CHAT, sentUrl: undefined }));
+    const r = reviewReconcile({ ...options(f), stateDir: dir, message: "review" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(JSON.stringify(r)).toContain("landing page");
+  });
+
+  it("fails closed when a click error lands on an existing conversation with the same request (first send)", () => {
+    const f = browser();
+    const base = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      // The click fails and the page navigates to an older conversation that already holds this exact text.
+      if (args[0] === "click") { f.state.clicks += 1; f.state.messages = ["review"]; f.state.url = CHAT; return { status: 1, stdout: "", stderr: "click failed" }; }
+      return base(command, args);
+    }) as never;
+    const r = reviewSend({ ...options(f), exec });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    // The click errored, so no conversation is attributed: the page url is reported, not claimed as the chat.
+    expect(r.code).toBe("SEND_UNCONFIRMED");
+    expect(f.state.clicks).toBe(1);
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+  });
+});
+
+describe("prompt entries carry a stable id", () => {
+  it("finds the id on the prompt container or an enclosing turn, for both layouts", () => {
+    // Current layout: the prompt container carries the id; an enclosing turn id is used if it does not.
+    const turn = new JSDOM('<main><div data-accepted-prompt-id="msg-2"><div class="whitespace-pre-wrap">two</div></div><div data-turn-key="t1" data-message-id="msg-1"><div data-accepted-prompt-id=""><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(turn.window.document)).toEqual([{ id: "msg-2", text: "two" }, { id: "msg-1", text: "one" }]);
+    turn.window.close();
+    const older = new JSDOM('<main><div data-message-id="m1"><div data-message-author-role="user"><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(older.window.document)).toEqual([{ id: "m1", text: "one" }]);
+    older.window.close();
+    const bare = new JSDOM('<main><div data-message-author-role="user"><div class="whitespace-pre-wrap">x</div></div></main>');
+    expect(submittedPromptEntries(bare.window.document)).toEqual([{ id: null, text: "x" }]);
+    bare.window.close();
   });
 });
 

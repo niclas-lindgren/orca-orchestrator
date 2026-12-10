@@ -92,7 +92,7 @@ const normDraft = (t) => t.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "
 const refuse = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
 
 function orca(exec, cwd, args) {
-  const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd);
+  const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd, { timeoutMs: BROWSER_CALL_TIMEOUT_MS });
   try {
     const body = JSON.parse(result.stdout);
     if (body.ok === false) return { error: body.error?.message ?? "orca error", code: body.error?.code };
@@ -286,7 +286,12 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
     if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
-    if (findRef(snap.refs, "textbox", composerNames())) return { ok: true, pageId, url: focused.url, outsideProject: focused.outsideProject === true };
+    if (findRef(snap.refs, "textbox", composerNames())) {
+      if (focused.outsideProject === false && focused.url !== reviewProjectUrl()) {
+        return refuse("OPEN_WRONG_LANDING", `review-open must land on the project page ${reviewProjectUrl()}, not ${focused.url}; nothing was sent.`);
+      }
+      return { ok: true, pageId, url: focused.url, outsideProject: focused.outsideProject === true };
+    }
     if (i < attempts - 1) sleep(intervalMs);
   }
   const state = pageState(exec, repoRoot, pageId, focused.url);
@@ -320,6 +325,9 @@ function reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs,
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
     if (findRef(snap.refs, "textbox", composerNames())) {
+      if (focused.url !== OUTSIDE_LANDING_URL) {
+        return refuse("OPEN_WRONG_LANDING", `the fallback must land on ${OUTSIDE_LANDING_URL}, not ${focused.url}; nothing was sent.`);
+      }
       return { ok: true, pageId, url: focused.url, outsideProject: true, outsideProjectReason: reason,
         note: "review.allowOutsideProject is enabled and the configured project view would not load; this chat is NOT in the review project, and every receipt records that." };
     }
@@ -458,7 +466,12 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   const submitted = messageEntries(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
   const lastEntry = submitted.entries.at(-1);
-  if (intent.sentLastId !== undefined && lastEntry?.id !== intent.sentLastId) {
+  // Nothing rendered yet is retryable (the prompt may hydrate); a rendered prompt without a stable id is not.
+  if (!lastEntry) {
+    return refuse("SEND_UNCONFIRMED", "No submitted prompt is rendered yet. This is not proof of non-delivery; do not resend.");
+  }
+  if (!lastEntry.id) return refuse("SUBMISSION_UNIDENTIFIED", "The submitted prompt carries no stable identity, so delivery cannot be proven; do not resend.");
+  if (intent.sentLastId !== undefined && lastEntry.id !== intent.sentLastId) {
     return refuse("SEND_UNCONFIRMED", "The conversation's newest prompt is not the one this page recorded as submitted; do not resend.");
   }
   if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
@@ -574,8 +587,14 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
     // A first request is only attributable when it starts a new chat: from inside an existing conversation it could be
     // indistinguishable from a follow-up to something else.
-    if (!previous && conversationId(focused.url)) {
-      return refuse("SEND_NOT_FROM_LANDING", "The first request for this page must start a new chat (the project landing page or the plain new chat), not an existing conversation; nothing was typed or sent.");
+    if (!previous) {
+      const landing = focused.outsideProject ? OUTSIDE_LANDING_URL : reviewProjectUrl();
+      if (focused.url !== landing) {
+        return refuse("SEND_NOT_FROM_LANDING", `The first request for this page must start from ${landing}; nothing was typed or sent.`);
+      }
+      if (baselineRead.entries.length !== 0) {
+        return refuse("SEND_BASELINE_NOT_EMPTY", "The new chat already shows submitted prompts, so a first request cannot be attributed to it; nothing was typed or sent.");
+      }
     }
     // A chat-list load error ("Could not load project chats") does not prevent submitting from a new chat: verified
     // live, a project landing page with that error created a new conversation normally. It is reported, not fatal;
