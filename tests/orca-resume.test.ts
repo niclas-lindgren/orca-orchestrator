@@ -112,10 +112,10 @@ describe("resume report", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   // Real git for the worktree; scripted Orca and GitHub.
-  const world = (opts: { workers?: unknown[]; prs?: unknown[]; ghDown?: boolean; ps?: unknown[] | "fail" } = {}) => {
+  const world = (opts: { workers?: unknown[]; prs?: unknown[]; ghDown?: boolean; ps?: unknown[] | "fail" | "odd" | "hang" } = {}) => {
     const exec = (command: string, args: string[], cwd: string) => {
       const out = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value), stderr: "" });
-      if (command === "orca" && args[0] === "worktree" && args[1] === "ps") return opts.ps === "fail" ? { status: 1, stdout: "", stderr: "ps down" } : out({ ok: true, result: { worktrees: opts.ps ?? [] } });
+      if (command === "orca" && args[0] === "worktree" && args[1] === "ps") return opts.ps === "fail" ? { status: 1, stdout: "", stderr: "ps down" } : opts.ps === "hang" ? { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } } : opts.ps === "odd" ? out({ ok: true, result: { unexpected: true } }) : out({ ok: true, result: { worktrees: opts.ps ?? [] } });
       if (command === "orca" && args[0] === "worktree") return out({ ok: true, result: { worktree: { id: `repo::${args[3].slice(5)}`, path: args[3].slice(5) } } });
       if (command === "orca" && args[1] === "worker-list") return out({ ok: true, result: { workers: opts.workers ?? [] } });
       if (command === "gh") return opts.ghDown ? { status: 1, stdout: "", stderr: "offline" } : out(opts.prs ?? []);
@@ -241,6 +241,15 @@ describe("resume report", () => {
     expect(down.nativeWorkspaceError).toContain("ps down");
     expect(down.errors.join("\n")).not.toContain("worktree ps");
     expect(down.recommendation).toBe(report(db, world()).recommendation);
+    // A successful call with an unexpected shape is distinguished from a valid empty list, and never an error.
+    const odd = report(db, world({ ps: "odd" }));
+    expect(odd.nativeWorkspace).toBeNull();
+    expect(odd.nativeWorkspaceError).toContain("unexpected shape");
+    expect(odd.errors.join("\n")).not.toContain("worktree ps");
+    expect(report(db, world({ ps: [] })).nativeWorkspaceError).toBeUndefined();
+    const hung = report(db, world({ ps: "hang" }));
+    expect(hung.nativeWorkspaceError).toContain("did not answer");
+    expect(hung.recommendation).toBe(report(db, world()).recommendation);
     rmSync(path, { recursive: true, force: true });
   });
 

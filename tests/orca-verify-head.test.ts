@@ -125,6 +125,13 @@ describe("Orca coordinator verify-head", () => {
     // A failing board update is reported and never changes the verdict.
     const failing: Exec = (command, a, cwd) => (command !== "git" && a[0] === "worktree" && a[1] === "set" ? reply(JSON.stringify({ ok: false, error: { code: "status_unknown", message: "no such status" } }), 1) : f.exec(command, a, cwd));
     expect(main(args, { repoRoot: "/repo", exec: failing, ownsLease: () => true })).toMatchObject({ code: 0, result: { ok: true, workspaceMark: { updated: false, code: "status_unknown" } } });
+    // The lease is re-checked right before the board write: verification stands, the stale update is skipped.
+    let reads = 0;
+    const lost = main(args, { repoRoot: "/repo", exec, ownsLease: () => reads++ < 2 });
+    expect(lost).toMatchObject({ code: 0, result: { ok: true, head: HEAD, workspaceMark: { updated: false, code: "LEASE_NOT_HELD" } } });
+    // A hung native call reports a timeout and the guard receipt is unchanged.
+    const hung: Exec = (command, a, cwd) => (command !== "git" && a[0] === "worktree" && a[1] === "set" ? ({ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" }, signal: "SIGTERM" } as never) : f.exec(command, a, cwd));
+    expect(main(args, { repoRoot: "/repo", exec: hung, ownsLease: () => true })).toMatchObject({ code: 0, result: { ok: true, head: HEAD, workspaceMark: { updated: false, code: "ORCA_SET_TIMEOUT" } } });
     // A refused verification never touches the board.
     const refused = fixture({ status: " M x" });
     const seen: string[] = [];

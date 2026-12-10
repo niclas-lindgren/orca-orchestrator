@@ -45,7 +45,11 @@ The bridge scopes browser tabs to one host workspace. `orca tab list --worktree 
 falls back to `--worktree current` (the workspace for the adapter's working directory). Consequences:
 
 - A coordinator cannot discover a worker's review tab from another worktree. Pass the exact recorded
-  `PAGE_ID` and run from the workspace that owns that page; otherwise you get `PAGE_NOT_FOUND`.
+  `PAGE_ID` and name the owning workspace with `--workspace PATH` (any `review-*` command; a worktree of this
+  repository). Orca resolves the bridge's tab scope from the working directory of the CLI call, so the adapter
+  runs its browser calls there while guard state stays with the main checkout. Without it you get
+  `PAGE_NOT_FOUND`. Cross-worktree discovery through a real bridge is covered by mocks only, not yet
+  exercised live.
 - Other failures from `tab list` are not retried narrower and still fail closed.
 - `review-diagnostics` reports `tabListScope` (`all` or `current`), the runtime's `capabilities` (is the
   desktop browser bridge present? a pre-bridge server gets the Update Orca advice) and `browserIdentity`

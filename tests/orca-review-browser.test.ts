@@ -266,6 +266,39 @@ describe("orca review browser", () => {
     expect(calls).toEqual(["tab list --worktree all"]);
   });
 
+  it("runs browser calls in an explicit workspace of the same repository while guard state stays with the main checkout", () => {
+    const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
+    expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE, workspace: "/ws/worker" })).toMatchObject({ ok: true, text: "Review text" });
+    expect([...f.orcaCwds]).toEqual(["/ws/worker"]);
+    const g = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["x"] });
+    reviewRead({ repoRoot: "/repo", exec: g.exec, pageId: PAGE });
+    expect([...g.orcaCwds]).toEqual(["/repo"]);
+    // Guard send state is keyed to the main checkout, not the browser workspace.
+    const h = fakeOrca({ bridgeScoped: true });
+    expect(reviewSend({ repoRoot: "/repo", exec: h.exec, pageId: PAGE, message: "m", workspace: "/ws/worker" })).toMatchObject({ ok: true });
+    expect([...h.orcaCwds]).toEqual(["/ws/worker"]);
+  });
+
+  it("refuses a workspace that is not a worktree of this repository before calling Orca", () => {
+    const calls: string[] = [];
+    const exec = ((c: string, args: string[], cwd: string) => {
+      if (c === "git") return { status: 0, stdout: cwd === "/elsewhere" ? "/other/.git\n" : "/repo/.git\n", stderr: "" };
+      calls.push(args.join(" "));
+      return { status: 1, stdout: "{}", stderr: "" };
+    }) as never;
+    expect(reviewRead({ repoRoot: "/repo", exec, pageId: PAGE, workspace: "/elsewhere" })).toMatchObject({ ok: false, code: "WORKSPACE_NOT_OF_REPO" });
+    expect(reviewOpen({ repoRoot: "/repo", exec, workspace: "/elsewhere" })).toMatchObject({ ok: false, code: "WORKSPACE_NOT_OF_REPO" });
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts --workspace on every review command and rejects other flags on review-open/check", () => {
+    expect(parseArgs(["review-open", "--workspace", "/ws"])).toEqual({ command: "review-open", workspace: "/ws" });
+    expect(parseArgs(["review-check", "--workspace", "/ws"])).toEqual({ command: "review-check", workspace: "/ws" });
+    expect(parseArgs(["review-open", "--workspace"])).toHaveProperty("error");
+    expect(parseArgs(["review-wait", "--page", "p", "--workspace", "/ws"])).toMatchObject({ command: "review-wait", pageId: "p", workspace: "/ws" });
+    expect(parseArgs(["review-diagnostics", "--workspace", "/ws"])).toEqual({ command: "review-diagnostics", workspace: "/ws" });
+  });
+
   it("reads a worker-owned review page without selecting a coordinator tab", () => {
     const f = fakeOrca({ workerScoped: true, url: CHAT, replies: ["Review text"] });
     expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: true, pageId: PAGE, text: "Review text" });

@@ -33,6 +33,21 @@ function mainCheckout(exec, cwd) {
   return common.endsWith("/.git") ? common.slice(0, -"/.git".length) : cwd;
 }
 
+/**
+ * Orca resolves "current" (and a bridged host's tab scope) from the working directory of the CLI call, not from the
+ * guard's own checkout. Guard state stays with the main checkout; the browser calls run in `workspace` when one is
+ * named, which must be a worktree of the same repository. Without it they run in the main checkout.
+ */
+function browserScope(exec, repoRoot, workspace) {
+  const main = mainCheckout(exec, repoRoot);
+  if (!workspace) return { main, cwd: main };
+  const r = exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], workspace);
+  const common = r.status === 0 ? r.stdout.trim() : "";
+  const root = common.endsWith("/.git") ? common.slice(0, -"/.git".length) : null;
+  if (root !== main) return { error: refuse("WORKSPACE_NOT_OF_REPO", `--workspace must be a worktree of ${main}`) };
+  return { main, cwd: workspace };
+}
+
 // ProseMirror innerText inflates blank paragraph separators; preserve single line breaks and indentation.
 const normDraft = (t) => t.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "\n\n").trim();
 
@@ -98,7 +113,7 @@ function activeTab(exec, cwd, pageId) {
   const tab = (tabs.value.tabs ?? []).find((t) => t.browserPageId === pageId);
   if (!tab) {
     return refuse("PAGE_NOT_FOUND", tabs.scope === "current"
-      ? `${pageId} (this runtime lists only the current workspace's tabs; run from the workspace that owns the page)`
+      ? `${pageId} (this runtime lists only the current workspace's tabs; pass --workspace PATH, a worktree of this repository that owns the page)`
       : pageId);
   }
   return { ok: true, tab };
@@ -165,8 +180,10 @@ const REPLY_JS =
   "(() => { const m = document.querySelector('main')?.innerText || ''; const i = m.lastIndexOf('ChatGPT said:'); return JSON.stringify({ reply: i < 0 ? '' : m.slice(i), blocked: /cloudflare_challenge|verify you are human/i.test(m) }); })()";
 
 /** Open the configured ChatGPT project page and prove it is ready: right project, logged in, composer present. */
-export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000 }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   // Optional dedicated browser profile for review chats. A desktop-bridged host cannot choose profiles
   // (the desktop owns them), so that is a refusal, never a silent retry in the default profile.
   const profileId = peekConfig()?.review?.profileId;
@@ -202,7 +219,9 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
 export function reviewCheck(options) {
   const opened = reviewOpen(options);
   if (!opened.ok) return opened;
-  const repoRoot = mainCheckout(options.exec ?? defaultExec, options.repoRoot);
+  const scope = browserScope(options.exec ?? defaultExec, options.repoRoot, options.workspace);
+  if (scope.error) return scope.error;
+  const repoRoot = scope.cwd;
   const closed = closeTab(options.exec ?? defaultExec, repoRoot, opened.pageId);
   return { ok: true, ready: true, url: opened.url, probeTabClosed: closed };
 }
@@ -249,19 +268,23 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
 }
 
 /** Read-only reconciliation: never fills, clicks, creates a chat, clears a lock or retries a send. */
-export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   try {
-    const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+    const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
     return reconcileIntent(exec, repoRoot, pageId, message, readSendIntent(paths));
   } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
 }
 
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
-  repoRoot = mainCheckout(exec, repoRoot);
-  const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
+  const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
   let release;
   try {
     release = acquireSendLock(paths);
@@ -335,8 +358,10 @@ function browserIdentity(exec, cwd) {
 }
 
 /** Read-only route diagnostics. A local headless warning is not a verdict on a bridged page. */
-export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const status = orca(exec, repoRoot, ["status"]);
   const tabs = listTabs(exec, repoRoot);
   const runtime = status.value?.runtime;
@@ -364,8 +389,10 @@ export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
 }
 
 /** One read of the latest reply. `complete` is true only when the disclaimer ends the text. */
-export function reviewRead({ repoRoot, exec = defaultExec, pageId }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const found = activeTab(exec, repoRoot, pageId);
   if (!found.ok) return found;
   if (!isReviewProjectUrl(found.tab.url)) return refuse("WRONG_PROJECT", found.tab.url);
@@ -385,11 +412,11 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId }) {
 }
 
 /** Poll until two consecutive complete reads match, or the timeout passes. */
-export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now }) {
+export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now, workspace }) {
   const deadline = now() + timeoutMs;
   let previous = null;
   for (;;) {
-    const read = reviewRead({ repoRoot, exec, pageId });
+    const read = reviewRead({ repoRoot, exec, pageId, workspace });
     if (!read.ok) return read;
     if (read.complete && read.text === previous) return read;
     previous = read.complete ? read.text : null;
@@ -463,11 +490,14 @@ export function reviewDelete({
   pageId,
   firstMessage,
   projectId = reviewProjectId(),
+  workspace,
 }) {
   if (!normMessage(firstMessage)) {
     return refuse("FIRST_MESSAGE_REQUIRED", "Pass the exact first message this flow sent to the chat");
   }
-  repoRoot = mainCheckout(exec, repoRoot);
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const focused = focus(exec, repoRoot, pageId, projectId);
   if (!focused.ok) return focused;
   if (!isReviewProjectUrl(focused.url, { conversation: true, projectId })) {

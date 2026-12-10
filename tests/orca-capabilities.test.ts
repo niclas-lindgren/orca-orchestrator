@@ -66,3 +66,28 @@ describe("native workspace view", () => {
     expect(nativeWorkspaceView([{ path: "/x", linkedItems: [{ provider: "github", type: "pr", number: 35 }] }], "/x")?.linkedPr).toBe(35);
   });
 });
+
+describe("native calls are bounded, lease-fenced and shape-checked (review findings on #38)", () => {
+  const porcelain = "worktree /repo/.worktrees/issue-5\nHEAD abc\nbranch refs/heads/agent/issue-5\n";
+  const ok = JSON.stringify({ ok: true, result: {} });
+
+  it("bounds the board update and reports a timeout without changing anything else", () => {
+    let seenOptions: unknown;
+    const exec = ((c: string, a: string[], _cwd: string, options?: unknown) => {
+      if (c === "git") return { status: 0, stdout: porcelain, stderr: "" };
+      seenOptions = options;
+      return { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" }, signal: "SIGTERM" };
+    }) as never;
+    expect(markWorkspace({ repoRoot: "/repo", issue: 5, status: "in-review", exec })).toMatchObject({ updated: false, code: "ORCA_SET_TIMEOUT" });
+    expect(seenOptions).toMatchObject({ timeoutMs: expect.any(Number) });
+  });
+
+  it("skips the board update when the lease is no longer held, without touching Orca", () => {
+    const calls: string[] = [];
+    const exec = ((c: string, a: string[]) => { calls.push(c + " " + a.join(" ")); return { status: 0, stdout: porcelain, stderr: "" }; }) as never;
+    expect(markWorkspace({ repoRoot: "/repo", issue: 5, status: "completed", exec, stillHolds: () => false })).toMatchObject({ updated: false, code: "LEASE_NOT_HELD" });
+    expect(calls).toEqual([]);
+    const live = ((c: string) => (c === "git" ? { status: 0, stdout: porcelain, stderr: "" } : { status: 0, stdout: ok, stderr: "" })) as never;
+    expect(markWorkspace({ repoRoot: "/repo", issue: 5, status: "completed", exec: live, stillHolds: () => true })).toMatchObject({ updated: true });
+  });
+});

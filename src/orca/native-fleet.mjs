@@ -4,6 +4,9 @@
 // tool input and message text are deliberately not copied.
 const MAX_AGENTS = 10;
 
+/** True only for the documented `worktree ps` shape; a valid but empty list is not "malformed". */
+export const isWorktreeRows = (rows) => Array.isArray(rows);
+
 export function nativeWorkspaceView(rows, worktreePath) {
   const row = (Array.isArray(rows) ? rows : []).find((w) => w?.path === worktreePath);
   if (!row) return null;

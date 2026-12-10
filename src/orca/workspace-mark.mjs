@@ -5,19 +5,33 @@
 import { spawnSync } from "node:child_process";
 import { resolveIssueWorktree } from "../auto/worktrees.mjs";
 
-/** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+/** @typedef {{ timeoutMs?: number }} ExecOptions */
+/** @type {(command: string, args: string[], cwd: string, options?: ExecOptions) => { status: number | null, stdout: string, stderr: string, error?: { code?: string }, signal?: string | null }} */
+const defaultExec = (command, args, cwd, options) =>
+  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 1024 * 1024, ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
+
+// A best-effort native call must not hold a guarded receipt hostage: it is bounded, and a timeout is just
+// "native evidence unavailable".
+export const NATIVE_CALL_TIMEOUT_MS = 8_000;
+export const timedOut = (r) => r?.error?.code === "ETIMEDOUT" || (r?.status === null && Boolean(r?.signal));
 
 // Orca's default board status ids. A custom board may lack one; the failure is reported and ignored.
 export const STATUS = Object.freeze({ inProgress: "in-progress", inReview: "in-review", completed: "completed" });
 
-export function markWorkspace({ repoRoot, issue, status, pr, exec = defaultExec }) {
+/**
+ * `stillHolds` is re-evaluated immediately before the write: a coordinator that lost its lease after the
+ * guarded operation must not publish stale state over its successor's. It narrows the race but cannot make
+ * the external call atomic with the check.
+ */
+export function markWorkspace({ repoRoot, issue, status, pr, exec = defaultExec, stillHolds }) {
   try {
     if (!status && !pr) return { updated: false, code: "NOTHING_TO_SET" };
+    if (stillHolds && !stillHolds()) return { updated: false, code: "LEASE_NOT_HELD", detail: "the issue lease changed after the guarded operation; the board was not touched" };
     const found = resolveIssueWorktree(repoRoot, issue, exec);
     if (!found.ok) return { updated: false, code: found.code, detail: found.error };
     const args = ["worktree", "set", "--worktree", `path:${found.path}`, ...(status ? ["--workspace-status", status] : []), ...(pr ? ["--pr", String(pr)] : []), "--json"];
-    const r = exec(process.env.ORCA_CLI_COMMAND || "orca", args, repoRoot);
+    const r = exec(process.env.ORCA_CLI_COMMAND || "orca", args, repoRoot, { timeoutMs: NATIVE_CALL_TIMEOUT_MS });
+    if (timedOut(r)) return { updated: false, code: "ORCA_SET_TIMEOUT", detail: `orca worktree set did not answer within ${NATIVE_CALL_TIMEOUT_MS} ms; the guarded result is unchanged` };
     let body = null;
     try { body = JSON.parse(r.stdout || "{}"); } catch { /* reported below */ }
     if (r.status !== 0 || body?.ok !== true) {

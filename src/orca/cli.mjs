@@ -49,6 +49,10 @@ import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, r
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
+  if (["review-open", "review-check"].includes(command) && rest.length) {
+    if (rest.length !== 2 || rest[0] !== "--workspace" || !rest[1]) return { error: `${command} takes no flags except --workspace PATH` };
+    return { command, workspace: rest[1] };
+  }
   if (["tick", "status", "review-open", "review-check", "pilot-report", "register-existing-runs"].includes(command)) return rest.length ? { error: `${command} takes no flags` } : { command };
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) {
@@ -60,8 +64,8 @@ export function parseArgs(argv) {
     flags[key.slice(2)] = value;
   }
   if (command === "review-diagnostics") {
-    if (Object.keys(flags).some((key) => key !== "page")) return { error: "review-diagnostics accepts only --page" };
-    return { command, ...(flags.page ? { pageId: flags.page } : {}) };
+    if (Object.keys(flags).some((key) => key !== "page" && key !== "workspace")) return { error: "review-diagnostics accepts only --page and --workspace" };
+    return { command, ...(flags.page ? { pageId: flags.page } : {}), ...(flags.workspace ? { workspace: flags.workspace } : {}) };
   }
   if (command === "launch-check") {
     const n = Number(flags.issue);
@@ -86,6 +90,7 @@ export function parseArgs(argv) {
       command,
       pageId: flags.page,
       messageFile: flags["message-file"],
+      ...(flags.workspace ? { workspace: flags.workspace } : {}),
       ...(command === "review-delete" && flags["project-id"] ? { projectId: flags["project-id"] } : {}),
     };
   }
@@ -147,8 +152,8 @@ export function parseArgs(argv) {
   return { command, issue, owner: flags.owner, runId: flags.run, agent: flags.agent ?? "claude", ...(command === "verify-head" ? { pr: Number(flags.pr) } : {}) };
 }
 
-function run(cmd, args, cwd) {
-  return spawnSync(cmd, args, { cwd, encoding: "utf8" });
+function run(cmd, args, cwd, options) {
+  return spawnSync(cmd, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
 }
 
 /**
@@ -240,7 +245,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
         : command === "review-authorize" ? reviewAuthorize({ db, ...parsed, now: now() })
         : guardedMerge({ repoRoot, stateDir, db, ...parsed, exec, now: now() });
       // Evidence for humans only: mirror a confirmed merge into the Orca board; never affects the verdict.
-      const workspaceMark = command === "merge" && receipt.ok ? markWorkspace({ repoRoot, issue: parsed.issue, status: STATUS.completed, exec }) : undefined;
+      const stillHolds = () => { const r = getRun(db, parsed.issue); return Boolean(r && r.owner === parsed.owner && r.run_id === parsed.runId && r.lease_expires_at !== null && r.lease_expires_at > now()); };
+      const workspaceMark = command === "merge" && receipt.ok ? markWorkspace({ repoRoot, issue: parsed.issue, status: STATUS.completed, exec, stillHolds }) : undefined;
       return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     } finally {
       db.close();
@@ -352,7 +358,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     return { code: receipt.ok ? 0 : 1, result: { ...receipt, learning: { ok: learning.ok, captureComplete: learning.captureComplete, coverage: learning.coverage ?? null, code: learning.code ?? null } } };
   }
   if (command.startsWith("review-")) {
-    const base = { repoRoot, exec };
+    const base = { repoRoot, exec, ...(parsed.workspace ? { workspace: parsed.workspace } : {}) };
     // Only the commands that use the message file read it; a stray --message-file elsewhere is ignored.
     let messageText;
     if (["review-send", "review-reconcile", "review-delete"].includes(command)) {
@@ -380,7 +386,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "verify-head") {
     if (suppliedOwnsLease) {
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease: suppliedOwnsLease });
-      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec }) : undefined;
+      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec, stillHolds: suppliedOwnsLease }) : undefined;
       return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     }
     const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
@@ -393,7 +399,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       // Durable proof for the guarded merge; a storage failure never changes the verification result.
       if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, owner, runId, now: now() }); } catch { /* evidence only */ } }
       // Evidence for humans only: show review stage and the linked PR on the Orca board; never affects the verdict.
-      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec }) : undefined;
+      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec, stillHolds: ownsLease }) : undefined;
       return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     } finally {
       db.close();

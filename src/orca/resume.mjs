@@ -8,10 +8,11 @@ import { getRun, isPaused, ledgerFor, reviewChatsFor, transfersFor } from "../au
 import { branchFor, resolveIssueWorktree } from "../auto/worktrees.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { classifyWorker, nativeNext, workerIsIn } from "./workers.mjs";
-import { nativeWorkspaceView } from "./native-fleet.mjs";
+import { isWorktreeRows, nativeWorkspaceView } from "./native-fleet.mjs";
+import { NATIVE_CALL_TIMEOUT_MS, timedOut } from "./workspace-mark.mjs";
 
-/** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+/** @type {(command: string, args: string[], cwd: string, options?: { timeoutMs?: number }) => { status: number | null, stdout: string, stderr: string }} */
+const defaultExec = (command, args, cwd, options) => spawnSync(command, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
 
 const MAX_LIST = 10;
 
@@ -99,9 +100,15 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
   let nativeWorkspace = null;
   let nativeWorkspaceError = null;
   if (worktree) {
-    const ps = json(exec, "orca", ["worktree", "ps", "--json", "--limit", "100"], repoRoot);
-    if (ps.ok) nativeWorkspace = nativeWorkspaceView(ps.value?.result?.worktrees, worktree.path);
-    else nativeWorkspaceError = String(ps.error).slice(0, 200);
+    const raw = exec("orca", ["worktree", "ps", "--json", "--limit", "100"], repoRoot, { timeoutMs: NATIVE_CALL_TIMEOUT_MS });
+    if (timedOut(raw)) nativeWorkspaceError = `orca worktree ps did not answer within ${NATIVE_CALL_TIMEOUT_MS} ms`;
+    else if (raw.status !== 0) nativeWorkspaceError = String(raw.stderr || raw.stdout || "orca worktree ps failed").trim().slice(0, 200);
+    else {
+      let rows;
+      try { rows = JSON.parse(raw.stdout)?.result?.worktrees; } catch { rows = undefined; }
+      if (!isWorktreeRows(rows)) nativeWorkspaceError = "orca worktree ps returned an unexpected shape (no worktrees array); this Orca version may differ";
+      else nativeWorkspace = nativeWorkspaceView(rows, worktree.path);
+    }
   }
 
   const ledger = ledgerFor(db, { issue });
