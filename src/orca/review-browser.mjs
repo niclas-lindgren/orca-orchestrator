@@ -509,8 +509,16 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
     const focused = focus(exec, repoRoot, pageId);
     if (!focused.ok) return focused;
-    const baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
+    let baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
     if (!baselineRead.ok) return baselineRead;
+    // A conversation scrolled up renders none of its turns; scrolling changes no content and lets the baseline be read.
+    if (baselineRead.entries.length === 0 && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
+      if (!baselineRead.ok) return baselineRead;
+    }
+    if (baselineRead.entries.length === 0 && conversationId(focused.url)) {
+      return refuse("SEND_BASELINE_UNRENDERED", "The conversation's earlier turns are not rendered, so the new submission could not be distinguished from them; nothing was sent. Scroll the review tab to the newest turn in the hosting browser and retry.");
+    }
     const baseline = { ok: true, messages: baselineRead.entries.map((e) => e.text) };
     const baselineLastId = baselineRead.entries.at(-1)?.id ?? null;
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
