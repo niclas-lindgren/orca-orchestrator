@@ -518,3 +518,25 @@ describe("read binding and readiness (review of 457bb6c)", () => {
   });
 
 });
+
+describe("click persistence and read attribution (review of 9fc26ed)", () => {
+  it("records the click outcome before reconciling, and refuses a stale verdict", () => {
+    const f = browser();
+    const dir = join(stateDir, "click");
+    expect(reviewSend({ ...options(f), stateDir: dir })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(dir, "p").record, "utf8"))).toMatchObject({ state: "sent" });
+    // A reply from the same conversation but for a different last prompt is not this review.
+    f.state.messages = ["some other request"];
+    expect(reviewRead({ repoRoot: "/repo", pageId: "p", exec: f.exec, stateDir: dir })).toMatchObject({ ok: false, code: "READ_NOT_THE_RECORDED_REQUEST" });
+  });
+
+  it("stops when the click outcome cannot be recorded", () => {
+    const f = browser();
+    const blocker = join(stateDir, "blocker");
+    writeFileSync(blocker, "x");
+    // A path under a regular file cannot be created, so the intent write fails after the click.
+    const r = reviewSend({ ...options(f), stateDir: join(blocker, "state") });
+    expect(r).toMatchObject({ ok: false, code: "SEND_STATE_UNAVAILABLE" });
+    expect(JSON.stringify(r)).toContain("Send state could not be safely read or written");
+  });
+});

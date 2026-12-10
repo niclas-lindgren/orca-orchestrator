@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { normalizeConfig } from "../src/config.mjs";
 import { useFixtureConfig } from "./fixtures/config.mjs";
-import { sendStatePaths, writeSendIntent } from "../src/orca/review-send-state.mjs";
+import { messageHash, sendStatePaths, writeSendIntent } from "../src/orca/review-send-state.mjs";
 import {
   composerDraftText,
   PAGE_STATE_JS,
@@ -30,9 +30,13 @@ const boundRead = (f: ReturnType<typeof fakeOrca>, over: Record<string, unknown>
   const dir = mkdtempSync(join(tmpdir(), "read-state-"));
   readDirs.push(dir);
   const url = String(over.expectUrl ?? f.state.url);
+  // The read requires the recorded request to be the last submitted prompt in that conversation.
+  const submitted = f.state.messages?.at(-1) ?? "review request";
+  if (!f.state.messages?.length) f.state.messages = [submitted];
+  const digest = messageHash(submitted.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "\n\n").trim());
   writeSendIntent(sendStatePaths(dir, (over.pageId as string) ?? PAGE), {
     version: 1, pageId: (over.pageId as string) ?? PAGE, url, sentUrl: url,
-    outsideProject: !url.includes("/g/"), beforeCount: 1, messageHash: "a".repeat(64), looseHash: "b".repeat(64),
+    outsideProject: !url.includes("/g/"), beforeCount: 0, messageHash: digest,
     history: [], state: "sent", createdAt: new Date().toISOString(),
   });
   return reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE, ...over, stateDir: dir } as never);
@@ -585,15 +589,15 @@ describe("orca review browser", () => {
     const waitDir = mkdtempSync(join(tmpdir(), "wait-state-"));
     readDirs.push(waitDir);
     writeSendIntent(sendStatePaths(waitDir, PAGE), {
-      version: 1, pageId: PAGE, url: CHAT, sentUrl: CHAT, outsideProject: false, beforeCount: 1,
-      messageHash: "a".repeat(64), looseHash: "b".repeat(64), history: [], state: "sent", createdAt: new Date().toISOString(),
+      version: 1, pageId: PAGE, url: CHAT, sentUrl: CHAT, outsideProject: false, beforeCount: 0,
+      messageHash: messageHash(f.state.messages.at(-1) ?? ""), history: [], state: "sent", createdAt: new Date().toISOString(),
     });
     expect(reviewWait({ ...opts, exec: f.exec, stateDir: waitDir })).toMatchObject({
       ok: true,
       complete: true,
       text: full,
     });
-    const never = fakeOrca({ url: CHAT, replies: [""] });
+    const never = fakeOrca({ url: CHAT, replies: [""], messages: [f.state.messages.at(-1) ?? ""] });
     t = 0;
     expect(reviewWait({ ...opts, exec: never.exec, stateDir: waitDir })).toMatchObject({
       ok: false,

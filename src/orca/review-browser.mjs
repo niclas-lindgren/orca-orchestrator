@@ -609,6 +609,13 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // Failure/crash from this point is ambiguous even if the browser reports an error.
     writeSendIntent(paths, intent);
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
+    // The outcome is recorded immediately after the click and before any reconciliation: a crash between the click and
+    // the record must not leave an intent that later reconciliation could attribute. A failed write stops here.
+    try {
+      writeSendIntent(paths, { ...intent, click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) });
+    } catch (error) {
+      return refuse("SEND_STATE_UNAVAILABLE", `The Send click outcome could not be recorded (${String(error.message ?? error).slice(0, 120)}); the request may have been sent. Reconcile with the same page and message file; do not resend.`);
+    }
     if (clicked.error) return unresolvedClick(exec, repoRoot, pageId, message, intent, focused.url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths);
     // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
     // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
@@ -736,6 +743,17 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, st
   }
   if (!sameConversation(intent.sentUrl, found.tab.url, intent.outsideProject === true)) {
     return refuse("READ_WRONG_CONVERSATION", `This page is at ${found.tab.url}, not the recorded review conversation; a reply here is not that review.`);
+  }
+  // The conversation must still carry the exact request this page recorded as submitted; otherwise the reply belongs to
+  // something else and its verdict cannot be attributed.
+  const entries = messageEntries(exec, repoRoot, pageId, found.tab.url);
+  if (!entries.ok) return entries;
+  const last = entries.entries.at(-1);
+  if (!last || !sameMessage(last.text, intent.messageHash, intent.looseHash)) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The last submitted prompt in this conversation is not the request this page recorded, so its reply cannot be attributed to that request; record the chat that was actually sent.");
+  }
+  if (intent.beforeLastId && last.id && last.id === intent.beforeLastId) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not show a prompt submitted after the recorded baseline; its reply cannot be attributed to this request.");
   }
   const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
   if (!reply.ok) return reply;
