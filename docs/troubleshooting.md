@@ -58,6 +58,17 @@ same project** (project landing page, fresh page id) is the honest way to procee
 forbidden until it is reconciled. A new chat outside the configured project is refused by default; with the explicit
 `review.allowOutsideProject: true` opt-in, `review-open` falls back to a plain chat and every receipt records it.
 
+## A new chat already contains a draft, or Send stays disabled with text in the composer
+
+ChatGPT carries an unsent draft into new chats, so a freshly opened chat can arrive with text in the composer. The
+adapter refuses to overwrite it (`DRAFT_NOT_EMPTY`) and starts nothing: review the text, clear it if it is a leftover
+from your own earlier attempt, then rerun.
+
+If Send stays disabled while the composer visibly holds the request (even after `reload` and after typing a
+character), the ChatGPT client itself is not accepting input: it is usually an account or session problem (usage
+limit, expired session, project permission check). The adapter refuses with `SEND_DISABLED` before clicking. Check
+the page for its own banner, confirm the account in ChatGPT, then retry; do not clear the send state by hand.
+
 ## Tab discovery on the desktop bridge
 
 The bridge scopes browser tabs to one host workspace. `orca tab list --worktree all` is refused with
