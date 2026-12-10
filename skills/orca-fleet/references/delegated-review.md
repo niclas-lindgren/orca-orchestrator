@@ -14,7 +14,7 @@ Read [browser routing and interrupted sends](../../orca-flow/references/browser-
 
 ## Cross-worktree page discovery
 
-Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.
+Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. A desktop-bridged runtime refuses `all` (`desktop_browser_bridge_out_of_scope`); the review adapter then lists only the current workspace, so hand the worker's exact `browserPageId` over and run from the workspace that owns it. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.
 
 ## Preconditions
 

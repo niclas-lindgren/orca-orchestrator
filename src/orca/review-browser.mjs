@@ -78,11 +78,28 @@ export function conversationId(url) {
   }
 }
 
+// A runtime whose browser is hosted by a connected desktop (the bridge) refuses `--worktree all` with
+// this code: tabs are scoped to one host workspace. Only that refusal triggers the narrower listing;
+// any other failure stays a failure.
+const BRIDGE_SCOPE_CODE = "desktop_browser_bridge_out_of_scope";
+
+/** List tabs across worktrees, or only the caller's workspace when the runtime's browser bridge refuses `all`. */
+function listTabs(exec, cwd) {
+  const all = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
+  if (all.code !== BRIDGE_SCOPE_CODE) return all;
+  const current = orca(exec, cwd, ["tab", "list", "--worktree", "current"]);
+  return current.error ? current : { ...current, scope: "current" };
+}
+
 function activeTab(exec, cwd, pageId) {
-  const tabs = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
+  const tabs = listTabs(exec, cwd);
   if (tabs.error) return browserFailure("TAB_LIST_FAILED", tabs);
   const tab = (tabs.value.tabs ?? []).find((t) => t.browserPageId === pageId);
-  if (!tab) return refuse("PAGE_NOT_FOUND", pageId);
+  if (!tab) {
+    return refuse("PAGE_NOT_FOUND", tabs.scope === "current"
+      ? `${pageId} (this runtime lists only the current workspace's tabs; run from the workspace that owns the page)`
+      : pageId);
+  }
   return { ok: true, tab };
 }
 
@@ -303,13 +320,13 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
 export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
   repoRoot = mainCheckout(exec, repoRoot);
   const status = orca(exec, repoRoot, ["status"]);
-  const tabs = orca(exec, repoRoot, ["tab", "list", "--worktree", "all"]);
+  const tabs = listTabs(exec, repoRoot);
   const runtime = status.value?.runtime;
   const report = {
     ok: true, cli: process.env.ORCA_CLI_COMMAND || "orca", executionPlatform: process.platform,
     target: status.value?.target ?? null,
     runtime: runtime ? { runtimeId: runtime.runtimeId, appVersion: runtime.appVersion, reachable: runtime.reachable, degradations: runtime.degradations ?? [] } : null,
-    statusError: status.error ?? null, tabListError: tabs.error ?? null,
+    statusError: status.error ?? null, tabListError: tabs.error ?? null, tabListScope: tabs.scope ?? "all",
     tabs: (tabs.value?.tabs ?? []).map((t) => ({ pageId: t.browserPageId, worktreeId: t.worktreeId, url: t.url, profileId: t.profileId, profileLabel: t.profileLabel, loaded: t.loaded, browserHost: t.browserHost ?? null })),
     note: "Tab ownership is not physical browser placement. Browser metadata is self-reported, not device identity. Local backend warnings do not prove a pinned page is unavailable; this is not login/composer readiness or review approval.",
   };

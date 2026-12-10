@@ -26,7 +26,7 @@ concept of, and it **calls** Orca instead of re-implementing it.
 | Issue lease, fencing identity, lease TTL | us | No Orca equivalent. A lease names one session, one issue, one run id. |
 | Protected-domain authority and founder approval | us | Repository policy (`orca.config.json`) that Orca cannot know. |
 | Repair caps and the repair ledger | us | Review findings and their attempts are review-pipeline state. |
-| Fresh review chat identity and exact-head verification | us | Which ChatGPT chat belongs to which head. `orca tab list --worktree all` discovers review tabs across coordinator and worker worktrees; actions stay pinned to an exact page id. |
+| Fresh review chat identity and exact-head verification | us | Which ChatGPT chat belongs to which head. `orca tab list --worktree all` discovers review tabs across coordinator and worker worktrees (a desktop-bridged runtime refuses `all`, so the adapter falls back to the current workspace); actions stay pinned to an exact page id. |
 | Scheduling and pause | us | The dispatcher is single-shot, operator-enabled and pausable; it holds no timer. |
 The adapter launches the package's bundled guard CLI, so consumer repositories need neither an
 `orca-orchestrator` npm dependency nor `auto`/`orca` package scripts.
@@ -66,7 +66,7 @@ consumer checkout. The same package also loads the canonical skills below.
 | `orca-flow` | One session takes one issue from the default branch to a squash-merged PR, with a fresh-context ChatGPT review in between. |
 | `orca-fleet` | One coordinating session launches several independent issues in parallel as child worktrees, then reviews and merges them one at a time. |
 
-**Browser review reliability**: [routing and interrupted sends](skills/orca-flow/references/browser-review.md)
+**Browser review reliability**: [routing and interrupted sends](skills/orca-flow/references/browser-review.md); [headless host / server update troubleshooting](docs/troubleshooting.md)
 explains Ubuntu-runtime versus desktop-hosted pages. `review-diagnostics [--page PAGE_ID]` reports
 runtime/tab/browser evidence without changing tabs. Exact-URL guards pin sensitive operations;
 hash-only send intents and `review-reconcile --page PAGE_ID --message-file FILE` prevent blind

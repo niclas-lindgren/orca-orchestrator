@@ -1,0 +1,50 @@
+# Troubleshooting: headless Linux host with a desktop-hosted browser
+
+Setup this covers: Orca server on a headless Linux box (no desktop app, no display), your desktop Orca
+connected to it as a **Remote Orca Server**, and the ChatGPT review browser tab hosted by the desktop.
+Browser tabs are not hosted on the Linux box; the desktop provides them through its browser bridge.
+
+## Browser review stopped working after an Orca upgrade
+
+**Symptom.** `orca status` on the host reports `degraded: Browser automation has no backend on this
+host. Install the Orca desktop app, or set ORCA_BROWSER_EXECUTABLE ...`, `tab list` shows no tabs or
+the saved review tab is gone, and review commands fail with `TAB_LIST_FAILED`/`BROWSER_HOST_UNAVAILABLE`.
+
+**Cause.** The desktop app auto-updates, but the server on the host does not. The desktop stages newer
+server builds under `~/.orca-remote/orcad-*` on the host, yet the host keeps running the old build.
+The old server lacks the `browser.desktopBridge.v1` / `browser.clientHost.*` capabilities the newer
+desktop needs, so reconnecting never helps.
+
+**Fix: update the server from the desktop.** In the desktop app:
+
+1. Open **Settings → Remote Orca Servers**.
+2. Find the server (for example *mini-pc*) and click its **“…”** menu.
+3. Choose **Update Orca**.
+4. If it says it cannot tell whether chats are active, that is a conservative refusal, not a
+   fault. Use **Update anyway**; it updates the server without closing terminals. (Check
+   `orca terminal list` first if unsure what is running.)
+5. Reconnect the host, then open a browser tab (the ChatGPT review project) in the workspace.
+
+**Verify on the host** (from a terminal in a workspace on that server):
+
+```bash
+orca status --json | grep -E 'appVersion|browser\.(desktopBridge|clientHost)'   # newer appVersion, bridge capabilities
+orca tab list --worktree current --json                                           # the ChatGPT tab, loaded, no loadError
+orca-orchestrator orca review-diagnostics --page PAGE_ID                         # needs orca.config.json
+```
+
+**Do not** start a server by hand (`orcad.js`, `orca serve`) or install a local Chromium/`agent-browser`
+driver as a workaround. A hand-started server has no updater (`installMode: unsupported-headless-serve`),
+does not come back after a reboot, and was not enough to restore the desktop-hosted browser. The
+supported path is the desktop's **Update Orca** action above.
+
+## Tab discovery on the desktop bridge
+
+The bridge scopes browser tabs to one host workspace. `orca tab list --worktree all` is refused with
+`desktop_browser_bridge_out_of_scope`. The review adapter tries `all` first and, only on that refusal,
+falls back to `--worktree current` (the workspace for the adapter's working directory). Consequences:
+
+- A coordinator cannot discover a worker's review tab from another worktree. Pass the exact recorded
+  `PAGE_ID` and run from the workspace that owns that page; otherwise you get `PAGE_NOT_FOUND`.
+- Other failures from `tab list` are not retried narrower and still fail closed.
+- `review-diagnostics` reports `tabListScope` (`all` or `current`).

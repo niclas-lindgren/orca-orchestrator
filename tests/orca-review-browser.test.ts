@@ -39,6 +39,7 @@ type State = {
   blocked: boolean;
   inflateBlankLines?: boolean;
   workerScoped?: boolean;
+  bridgeScoped?: boolean;
   messages?: string[];
 };
 
@@ -73,6 +74,12 @@ function fakeOrca(over: Partial<State> = {}) {
       expect(a[a.indexOf("--page") + 1]).toBe(PAGE);
       expect(a).toContain("--page");
     }
+    if (cmd === "tab" && sub === "list" && state.bridgeScoped && a[a.indexOf("--worktree") + 1] === "all")
+      return {
+        status: 1,
+        stderr: "",
+        stdout: JSON.stringify({ ok: false, error: { code: "desktop_browser_bridge_out_of_scope", message: "Run this command inside a workspace on this host" } }),
+      };
     if (cmd === "tab" && sub === "list")
       return ok({
         tabs: [
@@ -203,6 +210,34 @@ describe("orca review browser", () => {
     expect(lists.every((c) => c === "tab list --worktree all")).toBe(true);
     expect(f.calls.some((c) => c.startsWith(`fill --page ${PAGE} `))).toBe(true);
     expect(f.calls.some((c) => c.startsWith(`click --page ${PAGE} `))).toBe(true);
+  });
+
+  it("falls back to the current workspace when the desktop browser bridge refuses --worktree all", () => {
+    const f = fakeOrca({ bridgeScoped: true });
+    expect(reviewSend({ repoRoot: "/repo", exec: f.exec, pageId: PAGE, message: "review" })).toMatchObject({ ok: true, pageId: PAGE, url: CHAT });
+    const lists = f.calls.filter((c) => c.startsWith("tab list"));
+    expect(lists[0]).toBe("tab list --worktree all");
+    expect(lists).toContain("tab list --worktree current");
+    expect(f.calls.some((c) => c.startsWith(`click --page ${PAGE} `))).toBe(true);
+  });
+
+  it("reports a page outside the bridge's workspace as not found, never as another page", () => {
+    const f = fakeOrca({ bridgeScoped: true, workerScoped: true });
+    const r = reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE });
+    expect(r).toMatchObject({ ok: false, code: "PAGE_NOT_FOUND" });
+    expect(JSON.stringify(r)).toContain("current workspace");
+    expect(f.calls.some((c) => c.startsWith("eval") || c.startsWith("click"))).toBe(false);
+  });
+
+  it("does not fall back to the current workspace for other tab-list failures", () => {
+    const calls: string[] = [];
+    const exec = (c: string, args: string[]) => {
+      if (c === "git") return { status: 0, stderr: "", stdout: "/repo/.git\n" };
+      calls.push(args.filter((x) => x !== "--json").join(" "));
+      return { status: 1, stderr: "", stdout: JSON.stringify({ ok: false, error: { code: "runtime_unavailable", message: "down" } }) };
+    };
+    expect(reviewRead({ repoRoot: "/repo", exec, pageId: PAGE })).toMatchObject({ ok: false, code: "TAB_LIST_FAILED" });
+    expect(calls).toEqual(["tab list --worktree all"]);
   });
 
   it("reads a worker-owned review page without selecting a coordinator tab", () => {
