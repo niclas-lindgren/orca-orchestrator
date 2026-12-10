@@ -49,6 +49,8 @@ type State = {
   bridgeScoped?: boolean;
   projectLoadFailed?: boolean;
   composerHasLink?: boolean;
+  composerOffscreen?: boolean;
+  scrolled?: boolean;
   sendDisabled?: boolean;
   disabledUntilDraft?: boolean;
   messages?: string[];
@@ -106,14 +108,16 @@ function fakeOrca(over: Partial<State> = {}) {
             : []),
         ],
       });
-    if (cmd === "snapshot")
+    if (cmd === "snapshot") {
+      const hidden = state.composerOffscreen === true && state.scrolled !== true;
       return ok({
         origin: state.url,
-        refs: {
+        refs: hidden ? { e9: { role: "button", name: "Scroll to bottom" } } : {
           e1: { role: "textbox", name: state.composer },
           e2: { role: "button", name: "Send" },
         },
       });
+    }
     if (cmd === "fill") {
       state.draft = a[a.indexOf("--value") + 1];
       return ok({ filled: "e1" });
@@ -126,6 +130,7 @@ function fakeOrca(over: Partial<State> = {}) {
     }
     if (cmd === "eval") {
       const expr = a[a.indexOf("--expression") + 1];
+      if (expr.includes("scrollTo")) { state.scrolled = true; return ok({ result: "ok" }); }
       if (expr.includes("submittedPromptEntries")) {
         const messages = state.messages ?? [];
         const ids = state.messageIds;
@@ -696,5 +701,14 @@ describe("an unreadable Send state never becomes permission to click", () => {
     const r = reviewSend({ repoRoot: ".", exec, pageId: PAGE, message: "m", sleep: () => {} });
     expect(r).toMatchObject({ ok: false, code: "SEND_STATE_UNREADABLE" });
     expect(f.calls.some((c) => c.startsWith("click"))).toBe(false);
+  });
+});
+
+describe("long conversations", () => {
+  it("scrolls the pinned page to reach a composer and Send that are out of view", () => {
+    const f = fakeOrca({ composerOffscreen: true });
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
+    expect(f.state.scrolled).toBe(true);
   });
 });

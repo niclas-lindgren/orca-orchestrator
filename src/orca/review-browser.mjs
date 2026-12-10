@@ -452,6 +452,14 @@ export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message,
   } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
 }
 
+// A long conversation can leave the composer and its Send button out of the rendered viewport, so the snapshot has no
+// ref for them. Scrolling is a pinned, read-only-adjacent action (exact page and URL), and it changes no content.
+const SCROLL_JS = "(() => { window.scrollTo(0, document.body.scrollHeight); return 'ok'; })()";
+function scrollToBottom(exec, cwd, pageId, url) {
+  const r = evaluate(exec, cwd, pageId, SCROLL_JS, url);
+  return r.ok;
+}
+
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
 export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
@@ -487,9 +495,14 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
       }
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
     }
-    const before = snapshot(exec, repoRoot, pageId);
+    let before = snapshot(exec, repoRoot, pageId);
     if (!before.ok) return before;
-    const composer = findRef(before.refs, "textbox", composerNames());
+    let composer = findRef(before.refs, "textbox", composerNames());
+    if (!composer && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      before = snapshot(exec, repoRoot, pageId);
+      if (!before.ok) return before;
+      composer = findRef(before.refs, "textbox", composerNames());
+    }
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
     // A chat-list load error ("Could not load project chats") does not prevent submitting from a new chat: verified
     // live, a project landing page with that error created a new conversation normally. It is reported, not fatal;
@@ -503,9 +516,14 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
-    const after = snapshot(exec, repoRoot, pageId);
+    let after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
-    const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    let send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    if (!send && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      after = snapshot(exec, repoRoot, pageId);
+      if (!after.ok) return after;
+      send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    }
     if (!send) return refuse("SEND_MISSING", after.origin);
     // The draft is filled, so Send should now be enabled. It is only trusted with the draft in place, before the
     // intent is persisted or anything is clicked. Nothing is clicked on an unreadable or disabled Send: typing the
