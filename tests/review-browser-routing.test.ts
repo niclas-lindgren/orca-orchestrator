@@ -15,7 +15,8 @@ afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 
 function browser() {
   const state = { url: PROJECT, messages: [] as string[], draft: "", clicks: 0,
-    afterClickError: "", beforeClickUrl: "", lostHost: false, failFill: "", suppressSubmit: false, transientReads: 0, hydrateAfterReads: 0 };
+    afterClickError: "", beforeClickUrl: "", lostHost: false, failFill: "", suppressSubmit: false, transientReads: 0,
+    renderWindow: 0 as number, hydrateAfterReads: 0, sendDisabled: false, projectLoadFailed: false };
   const calls: string[][] = [];
   const commands: string[] = [];
   const ok = (result: unknown) => ({ status: 0, stderr: "", stdout: JSON.stringify({ ok: true, result }) });
@@ -53,6 +54,13 @@ function browser() {
     }
     if (args[0] === "eval") {
       const js = flag("--expression");
+      if (js.includes("submittedPromptEntries")) {
+        if (state.hydrateAfterReads > 0) { state.hydrateAfterReads -= 1; return ok({ result: JSON.stringify(state.messages.slice(0, -1).map((text, i) => ({ id: `m${i}`, text }))) }); }
+        // Virtualized turns: only the last N are rendered, so a rendered count is not the submitted count.
+        const rendered = state.renderWindow ? state.messages.slice(-state.renderWindow) : state.messages;
+        const start = state.messages.length - rendered.length;
+        return ok({ result: JSON.stringify(rendered.map((text, i) => ({ id: `m${start + i}`, text }))) });
+      }
       if (js.includes("submittedUserMessages")) {
         // A newer layout does not render the prompt until the turn has been hydrated.
         if (state.hydrateAfterReads > 0) { state.hydrateAfterReads -= 1; return ok({ result: JSON.stringify(state.messages.slice(0, -1)) }); }
@@ -403,14 +411,14 @@ describe("submission identity is not weakened (PR #38 review 3)", () => {
   it("refuses to attribute a first request whose recorded intent did not start on the project landing page", () => {
     const f = browser();
     const dir = join(stateDir, "landing");
-    // An intent recorded from a conversation page for a first request cannot be attributed to the result.
     expect(reviewSend({ ...options(f), stateDir: dir, message: "review" })).toMatchObject({ ok: true });
+    // Rewrite the intent as if it had been recorded from a conversation page instead of the landing page.
     const path = sendStatePaths(dir, "p").record;
     const record = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, JSON.stringify({ ...record, state: "attempted", url: CHAT, sentUrl: undefined }));
-    f.state.messages = [];
-    expect(reviewReconcile({ ...options(f), stateDir: dir })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
-    expect(JSON.stringify(reviewReconcile({ ...options(f), stateDir: dir }))).toContain("landing page");
+    const r = reviewReconcile({ ...options(f), stateDir: dir, message: "review" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(JSON.stringify(r)).toContain("landing page");
   });
 
   it("fails closed when a click error lands on an existing conversation with the same request (first send)", () => {
@@ -426,5 +434,29 @@ describe("submission identity is not weakened (PR #38 review 3)", () => {
     expect(r.observedUrl).toBe(CHAT);
     expect(f.state.clicks).toBe(1);
     expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+  });
+});
+
+describe("virtualized conversations", () => {
+  it("uses the stable per-message id, not a rendered count, to prove a new submission", () => {
+    const f = browser();
+    const dir = join(stateDir, "virt");
+    // A conversation that already renders only its last prompt: the first request is a fresh send from the landing page.
+    f.state.messages = ["an older request"];
+    f.state.renderWindow = 1;
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: true, submission: "confirmed" });
+    // The rendered window keeps only the newest prompt, so the count never grows; the id does.
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "a follow-up review request" })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(dir, "p").record, "utf8"))).toMatchObject({ state: "sent" });
+  });
+
+  it("still refuses when the rendered last prompt is not the request being confirmed", () => {
+    const f = browser();
+    const dir = join(stateDir, "virt2");
+    f.state.messages = ["an older request"];
+    f.state.renderWindow = 1;
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: true });
+    f.state.messages = ["a different request"];
+    expect(reviewReconcile({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
   });
 });

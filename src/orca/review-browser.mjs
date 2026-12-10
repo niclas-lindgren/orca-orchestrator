@@ -276,6 +276,41 @@ export function submittedUserMessages(document) {
 }
 const SUBMITTED_MESSAGES_JS = `JSON.stringify((${submittedUserMessages.toString()})(document))`;
 
+// ChatGPT virtualizes long conversations: only rendered turns are in the DOM, so a rendered count is not the
+// submitted count. Each resolved prompt does carry a stable per-message id, which is what proves "new since".
+export function submittedPromptEntries(document) {
+  const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
+  const bubbles = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  const users = bubbles.length ? bubbles : [...document.querySelectorAll('main [data-accepted-prompt-id]')];
+  return users.map((user) => {
+    const message = user.querySelector(".whitespace-pre-wrap") || user;
+    const id = user.getAttribute("data-accepted-prompt-id") || user.getAttribute("data-message-id") || null;
+    return { id, text: message.innerText ?? message.textContent ?? "" };
+  });
+}
+const SUBMITTED_ENTRIES_JS = `JSON.stringify((${submittedPromptEntries.toString()})(document))`;
+
+function messageEntries(exec, cwd, pageId, url) {
+  const result = evaluate(exec, cwd, pageId, SUBMITTED_ENTRIES_JS, url);
+  if (!result.ok) return result;
+  try {
+    const raw = JSON.parse(result.text);
+    if (!Array.isArray(raw)) throw new Error();
+    const entries = raw.map((e) => (typeof e === "string" ? { id: null, text: e } : { id: typeof e?.id === "string" ? e.id : null, text: typeof e?.text === "string" ? e.text : null }));
+    if (entries.some((e) => e.text === null)) throw new Error();
+    return { ok: true, entries };
+  } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
+}
+
+/** The last rendered prompt is this intent's request AND it is newer than the intent's recorded baseline. */
+function isNewSubmission(entries, exactHash, looseHash, beforeLastId, beforeCount) {
+  const last = entries.at(-1);
+  if (!last || !sameMessage(last.text, exactHash, looseHash)) return false;
+  // Ids survive virtualization; a rendered count does not. Fall back to the count only when no id was recorded.
+  if (beforeLastId && last.id) return last.id !== beforeLastId;
+  return entries.length === beforeCount + 1;
+}
+
 function submittedMessages(exec, cwd, pageId, url) {
   const result = evaluate(exec, cwd, pageId, SUBMITTED_MESSAGES_JS, url);
   if (!result.ok) return result;
@@ -321,10 +356,9 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (intent.beforeCount === 0 && intent.url !== reviewProjectUrl()) {
     return refuse("SEND_UNCONFIRMED", "This intent records a first request that did not start from the project landing page, so the resulting conversation cannot be attributed to it; do not resend.");
   }
-  const submitted = submittedMessages(exec, cwd, pageId, found.url);
+  const submitted = messageEntries(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
-  if (submitted.messages.length !== intent.beforeCount + 1 ||
-      !sameMessage(submitted.messages.at(-1), intent.messageHash, intent.looseHash ?? looseMessageHash(message))) {
+  if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
   return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash };
@@ -362,15 +396,16 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
     const focused = focus(exec, repoRoot, pageId);
     if (!focused.ok) return focused;
-    const baseline = submittedMessages(exec, repoRoot, pageId, focused.url);
-    if (!baseline.ok) return baseline;
+    const baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
+    if (!baselineRead.ok) return baselineRead;
+    const baseline = { ok: true, messages: baselineRead.entries.map((e) => e.text) };
+    const baselineLastId = baselineRead.entries.at(-1)?.id ?? null;
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
     if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
-        baseline.messages.length !== previous.beforeCount + 1 ||
-        !sameMessage(baseline.messages.at(-1), previous.messageHash, priorLooseHash(previous, priorMessage)))) {
+        !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHash(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
+      const lastText = baselineRead.entries.at(-1)?.text ?? "";
       if (previous && previous.looseHash === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
-          baseline.messages.length === previous.beforeCount + 1 && messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash &&
-          priorLooseHash(previous, priorMessage) === undefined) {
+          messageHash(normDraft(lastText)) !== previous.messageHash && priorLooseHash(previous, priorMessage) === undefined) {
         return refuse("SEND_PRIOR_INTENT_LEGACY", "The previous request's stored intent predates whitespace-insensitive evidence, so its delivered message cannot be matched exactly (ChatGPT re-renders whitespace). Pass --prior-message-file with the exact earlier request file to prove the baseline, or start a fresh chat. Nothing was sent.");
       }
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
@@ -402,10 +437,10 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (ready?.sendDisabled === true) {
       return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Wait for ChatGPT to finish loading and retry.`), pageState: ready };
     }
-    const current = submittedMessages(exec, repoRoot, pageId, focused.url);
-    if (!current.ok) return current;
-    if (JSON.stringify(current.messages) !== JSON.stringify(baseline.messages)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
-    const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length,
+    const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
+    if (!currentEntries.ok) return currentEntries;
+    if (JSON.stringify(currentEntries.entries) !== JSON.stringify(baselineRead.entries)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
+    const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
       messageHash: messageHash(normDraft(message)), looseHash: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
     // Failure/crash from this point is ambiguous even if the browser reports an error.

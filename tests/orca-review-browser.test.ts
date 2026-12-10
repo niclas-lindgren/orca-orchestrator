@@ -47,6 +47,7 @@ type State = {
   sendDisabled?: boolean;
   disabledUntilDraft?: boolean;
   messages?: string[];
+  messageIds?: string[];
 };
 
 function fakeOrca(over: Partial<State> = {}) {
@@ -118,6 +119,11 @@ function fakeOrca(over: Partial<State> = {}) {
     }
     if (cmd === "eval") {
       const expr = a[a.indexOf("--expression") + 1];
+      if (expr.includes("submittedPromptEntries")) {
+        const messages = state.messages ?? [];
+        const ids = state.messageIds;
+        return ok({ result: JSON.stringify(messages.map((text, i) => ({ id: ids ? ids[i] : `id-${i}-${text.length}`, text }))) });
+      }
       if (expr.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages ?? []) });
       return ok({
         result: expr.includes("ChatGPT said")
