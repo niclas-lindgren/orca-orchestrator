@@ -207,6 +207,7 @@ export const PAGE_STATE_JS = `(() => {
   const send = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || ''));
   const composer = document.querySelector('#prompt-textarea, [contenteditable=true]');
   return JSON.stringify({
+    sendPresent: Boolean(send),
     sendDisabled: send ? Boolean(send.disabled) : null,
     // A link in the composer makes some ChatGPT builds check project permissions before sending; when that check
     // fails, Send stays disabled and the page shows "Couldn't check project permissions. Retry to attach files".
@@ -224,6 +225,7 @@ function pageState(exec, cwd, pageId, url) {
   try {
     const parsed = JSON.parse(r.text);
     return {
+      sendPresent: parsed?.sendPresent === true,
       sendDisabled: typeof parsed?.sendDisabled === "boolean" ? parsed.sendDisabled : null,
       composerHasLink: parsed?.composerHasLink === true,
       loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [],
@@ -460,6 +462,32 @@ function scrollToBottom(exec, cwd, pageId, url) {
   return r.ok;
 }
 
+/**
+ * Some ChatGPT builds do not register a programmatic fill: the text appears, but no Send button is offered, or Send
+ * stays disabled. Typing through the browser's own editing pipeline does register it. This runs entirely inside the
+ * page expression, so it carries the same exact page and URL guard as `fill`; it never uses an unguarded command.
+ */
+const typeIntoComposer = (message) => `(() => {
+  const e = document.querySelector('#prompt-textarea, [contenteditable=true]');
+  if (!e) return JSON.stringify({ ok: false, reason: 'no-composer' });
+  e.focus();
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(e);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  document.execCommand('delete');
+  const inserted = document.execCommand('insertText', false, ${JSON.stringify(message)});
+  return JSON.stringify({ ok: inserted === true, len: (e.innerText || '').length });
+})()`;
+
+function typedFill(exec, cwd, pageId, url, message) {
+  const r = evaluate(exec, cwd, pageId, typeIntoComposer(message), url);
+  if (!r.ok) return false;
+  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  return draft.ok && normDraft(draft.text) === normDraft(message);
+}
+
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
 export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
@@ -516,6 +544,13 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
+    // No Send button (or a disabled one) after a fill that left the text in place means the app did not register it.
+    let typedState = pageState(exec, repoRoot, pageId, focused.url);
+    if (!typedState?.unreadable && !typedState?.composerHasLink && (typedState?.sendPresent === false || typedState?.sendDisabled === true)) {
+      if (typedFill(exec, repoRoot, pageId, focused.url, message)) {
+        typedState = pageState(exec, repoRoot, pageId, focused.url);
+      }
+    }
     let after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
     let send = findRef(after.refs, "button", ["Send", "Send prompt"]);

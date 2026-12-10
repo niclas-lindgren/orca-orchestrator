@@ -50,7 +50,9 @@ type State = {
   projectLoadFailed?: boolean;
   composerHasLink?: boolean;
   composerOffscreen?: boolean;
+  typedViaPage?: boolean;
   scrolled?: boolean;
+  fillNotRegistered?: boolean;
   sendDisabled?: boolean;
   disabledUntilDraft?: boolean;
   messages?: string[];
@@ -84,7 +86,8 @@ function fakeOrca(over: Partial<State> = {}) {
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
     if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled")) {
       const base = state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false);
-      return ok({ result: JSON.stringify({ sendDisabled: Boolean(base), composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
+      const present = !((state.composerOffscreen === true && state.scrolled !== true) || (state.fillNotRegistered === true && state.typedViaPage !== true));
+      return ok({ result: JSON.stringify({ sendPresent: present, sendDisabled: Boolean(base), composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
     }
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
@@ -109,13 +112,12 @@ function fakeOrca(over: Partial<State> = {}) {
         ],
       });
     if (cmd === "snapshot") {
-      const hidden = state.composerOffscreen === true && state.scrolled !== true;
+      const offscreen = state.composerOffscreen === true && state.scrolled !== true;
+      const noSendYet = state.fillNotRegistered === true && state.typedViaPage !== true;
+      if (offscreen) return ok({ origin: state.url, refs: { e9: { role: "button", name: "Scroll to bottom" } } });
       return ok({
         origin: state.url,
-        refs: hidden ? { e9: { role: "button", name: "Scroll to bottom" } } : {
-          e1: { role: "textbox", name: state.composer },
-          e2: { role: "button", name: "Send" },
-        },
+        refs: { e1: { role: "textbox", name: state.composer }, ...(noSendYet ? {} : { e2: { role: "button", name: "Send" } }) },
       });
     }
     if (cmd === "fill") {
@@ -131,6 +133,12 @@ function fakeOrca(over: Partial<State> = {}) {
     if (cmd === "eval") {
       const expr = a[a.indexOf("--expression") + 1];
       if (expr.includes("scrollTo")) { state.scrolled = true; return ok({ result: "ok" }); }
+      if (expr.includes("insertText")) {
+        const m = /execCommand\('insertText', false, (".*")\)/.exec(expr);
+        state.draft = m ? JSON.parse(m[1]) : state.draft;
+        state.typedViaPage = true;
+        return ok({ result: JSON.stringify({ ok: true, len: state.draft.length }) });
+      }
       if (expr.includes("submittedPromptEntries")) {
         const messages = state.messages ?? [];
         const ids = state.messageIds;
@@ -710,5 +718,17 @@ describe("long conversations", () => {
     expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
     expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
     expect(f.state.scrolled).toBe(true);
+  });
+});
+
+describe("typed fill through the page expression", () => {
+  it("types into the composer (same page and URL) when a fill leaves no usable Send", () => {
+    const f = fakeOrca({ fillNotRegistered: true });
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "line one\nline two", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
+    const typed = f.calls.find((c) => c.includes("insertText"));
+    expect(typed).toBeTruthy();
+    // The typing expression carries the exact-URL guard like every other page action.
+    expect(typed).toContain("--expect-url");
   });
 });
