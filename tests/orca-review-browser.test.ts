@@ -584,6 +584,12 @@ describe("page-state evidence before sending", () => {
     expect(f.calls.some((c) => c.startsWith("tab close"))).toBe(true);
   });
 
+  it("sends from a project page that only failed to load its chat list", () => {
+    // Verified live: "Could not load project chats" does not stop a new chat from submitting.
+    const f = fakeOrca({ projectLoadFailed: true });
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
   it("checks a still-disabled Send with the draft filled, after filling but before any click", () => {
     const f = fakeOrca({ sendDisabled: true });
     const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });

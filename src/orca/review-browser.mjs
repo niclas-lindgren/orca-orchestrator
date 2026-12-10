@@ -472,11 +472,10 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!before.ok) return before;
     const composer = findRef(before.refs, "textbox", composerNames());
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
-    // A positively identified load error means nothing can be submitted: refuse before filling anything.
+    // A chat-list load error ("Could not load project chats") does not prevent submitting from a new chat: verified
+    // live, a project landing page with that error created a new conversation normally. It is reported, not fatal;
+    // the hard gate is whether Send is enabled once the draft is in place.
     const page = pageState(exec, repoRoot, pageId, focused.url);
-    if (page?.loadErrors?.length) {
-      return { ...refuse("SEND_DISABLED", `This page reports ${page.loadErrors.join(", ")}, so it cannot submit; nothing was filled or clicked. Wait for ChatGPT to finish loading (or click Retry) and retry.`), pageState: page };
-    }
     const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!existingDraft.ok) return existingDraft;
     if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) return refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it.");
@@ -493,7 +492,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // filled draft in place, before the intent is persisted or anything is clicked).
     const ready = pageState(exec, repoRoot, pageId, focused.url);
     if (ready?.sendDisabled === true) {
-      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Wait for ChatGPT to finish loading and retry.`), pageState: ready };
+      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. The ChatGPT client is not accepting input: check its own banner and the account, then retry.`), pageState: ready };
     }
     const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
     if (!currentEntries.ok) return currentEntries;

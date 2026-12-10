@@ -1,0 +1,15 @@
+{
+ "defaultBranch": "main",
+ "review": {
+  "projectId": "g-p-6a3f627992648191a41d0b2097584655",
+  "projectName": "Campsty",
+  "allowOutsideProject": true
+ },
+ "gate": {
+  "command": "npm",
+  "args": [
+   "run",
+   "check"
+  ]
+ }
+}
