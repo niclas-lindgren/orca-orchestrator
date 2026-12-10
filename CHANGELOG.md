@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.23 - 2026-12-10
+
+- Add non-blocking coordinator rules for fleet mode to `orca-fleet` skill and `delegated-review.md`. The coordinator now sends the review request, records the chat, and ends its turn instead of blocking on `review-wait`/`review-read`. It runs a single non-blocking `review-read` only on wake-up or before the next merge step. `REPLY_TIMEOUT` means "check again later", not "retry now". Documented `LEASE_LOST` handling (adopt with new run ID), follow-up dispatch binding procedure (prove terminal, unbind exactly, bind new provisional request), and the requirement that worker briefs mandate a clean, committed tree before handoff to prevent `DIRTY_WORKTREE` blocking `repair-record`.
 
 ## 0.5.21 - 2026-12-10
 

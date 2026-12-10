@@ -212,6 +212,21 @@ This section is the default. If the coordinator chose [delegated review](referen
 
 Read [browser routing and interrupted sends](../orca-flow/references/browser-review.md) before browser review or browser recovery. `review-diagnostics --page PAGE_ID` checks the actual pinned page without assuming its owning worktree hosts the browser. An ambiguous send requires `review-reconcile` with the same page/request, not another Send or a replacement chat. A disconnected hosting desktop does not release the review slot.
 
+### Non-blocking coordinator in fleet mode
+
+In fleet mode the coordinator **must not block** on review. The coordinator:
+
+1. Sends the review request, records the chat with `GUARD auto review-record`, and **ends its turn**. It does not loop on `review-wait`.
+2. Runs a **single non-blocking `review-read`** only when a wake-up arrives (native `ask`/`reply` or a scheduled supervise tick) or when it is about to take the next merge step for that issue.
+3. Treats `REPLY_TIMEOUT` from `review-wait`/`review-read` as **"check again later"**, not "retry now". A timeout is normal; the coordinator records the outcome and yields.
+
+**Lease and binding handling**:
+
+- If `LEASE_LOST` occurs when recording a review (`review-record` or `repair-record`), the lease has expired. The coordinator must **adopt with a new run ID** (`GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN --ttl-min 30`) before continuing. The old run's durable records are retained; the new run inherits the lease only.
+- If a follow-up dispatch cannot be bound with `auto bind-native` (the guard does not expose an auto-bind for follow-ups), the coordinator must **prove the old dispatch terminal**, unbind it exactly, then create and bind a new `pending:START_REQUEST` before `worker-start --retry-of OLD_DISPATCH --retry-request START_REQUEST`. Ambiguity means leave the applicable binding intact and stop.
+
+**Dirty worktrees**: Formatter drift must not block `repair-record` with `DIRTY_WORKTREE`. The **worker brief must require a clean, committed tree before handoff**. The coordinator rejects any handoff where `git status --short` is not empty or the working tree has uncommitted changes; the worker must stage, commit, and push before signalling completion.
+
 Parallelism ends at review. Process one issue at a time through the full guarded pipeline:
 
 1. Ensure its PR is open, non-draft, and current.

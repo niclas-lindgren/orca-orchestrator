@@ -77,6 +77,21 @@ Guard receipts: review-record and repair-record results
 
 `worker_done` is terminal evidence submission, never coordinator acceptance. Before accepting the handoff, retain the exact first-message text and a readable message file for **every** created review chat in coordinator-owned recovery storage outside the worker worktree. Keep it until guarded deletion and `review-forget` succeed; do not rely on reconstructing substituted template values.
 
+### Non-blocking coordinator in fleet mode (delegated review)
+
+When the coordinator uses delegated review, it **must not block** waiting for the worker's review loop. The coordinator:
+
+1. **Authorizes the review round** (exact head, PR, dispatch) and grants the browser slot, then **ends its turn**. It does not loop on `review-wait` or `review-read`.
+2. Runs a **single non-blocking `review-read`** only when a wake-up arrives (native `ask`/`reply` from the worker, a scheduled supervise tick, or the worker's `worker_done`) or when it is about to take the next merge step for that issue.
+3. Treats `REPLY_TIMEOUT` from `review-wait`/`review-read` as **"check again later"**, not "retry now". A timeout is normal; the coordinator records the outcome and yields.
+
+**Lease and binding handling**:
+
+- If `LEASE_LOST` occurs when the coordinator later records or reconciles the review (`review-record`, `repair-record`, or `review-forget`), the lease has expired. The coordinator must **adopt with a new run ID** (`GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN --ttl-min 30`) before continuing. The old run's durable records are retained; the new run inherits the lease only.
+- If a follow-up dispatch (repair round) cannot be bound with `auto bind-native` (the guard does not expose an auto-bind for follow-ups), the coordinator must **prove the old dispatch terminal**, unbind it exactly, then create and bind a new `pending:START_REQUEST` before `worker-start --retry-of OLD_DISPATCH --retry-request START_REQUEST`. Ambiguity means leave the applicable binding intact and stop.
+
+**Dirty worktrees**: The worker brief must require a clean, committed tree before handoff. The coordinator rejects any `worker_done` where `git status --short` in the worker's worktree is not empty; the worker must stage, commit, and push before signalling completion. `DIRTY_WORKTREE` from `repair-record` is a coordinator rejection signal, not a worker error.
+
 1. Check `reviewed SHA == final head == PR head`. Any later commit invalidates the review and needs another round. Independently inspect `GUARD orca resume-report --issue ISSUE`: its `reviewChats` must contain the final chat with matching `url`, `page_id`, `head_sha`, `owner` and `run_id` for the authorized review. A missing or mismatched durable record is **not approved**, even if the worker supplies a successful-looking receipt or an APPROVE chat.
 2. Read the verdict **from the recorded chat itself** with `GUARD orca review-read --page PAGE_ID` (or open the recorded URL), not from the worker's paraphrase. `review-read` returns only the latest assistant reply; it is **insufficient to verify dispute history**. If any dispute occurred, open the recorded conversation URL and inspect the complete exchange: every original finding, worker evidence, dispute and reviewer reply, independently of the handoff. If the full history is unavailable or cannot be matched to the recorded chat, treat the review as **not approved**. A disputed finding without an explicit retraction or downgrade in that full history counts as open.
 3. Check that `repair-record` entries exist for every repaired round.
