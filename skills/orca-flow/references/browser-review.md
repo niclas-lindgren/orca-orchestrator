@@ -45,6 +45,8 @@ Re-invoking `review-send` with the **same** request and intact intent performs r
 
 If `review-send` returns `SEND_DISABLED`, the page cannot submit (ChatGPT often shows this while its project view fails to load): nothing was filled or clicked, so wait for the page to load, then retry. `COMPOSER_MISSING` now carries `pageState.loadErrors` for the same reason.
 
+Submission evidence is deliberately narrow. `review-send` confirms only when the visible prompt matches this exact request, allowing for ChatGPT's own re-rendering (paragraph breaks and line breaks around links). A first request must start from the project landing page, and a click that reports an error never confirms a first request, because a conversation that already contains the same text cannot be attributed to the attempt. A `SEND_UNCONFIRMED` here is not permission to resend.
+
 A page whose stored intent was written by an older build can refuse sequencing with `SEND_PRIOR_INTENT_LEGACY` (ChatGPT re-renders whitespace, so the exact hash no longer matches). Pass the exact earlier request file with `--prior-message-file FILE` to prove the baseline; do not edit the intent record.
 
 A crash may leave a `.lock` file. Locks do not expire on timeout, and even successful read-only reconciliation does not clear them. Report `SEND_LOCKED` and its exact path. Only an operator who has independently established the sender is stopped and reconciled its intent may arrange lock recovery; this protocol provides no automatic lock deletion or lifecycle stop/retry authority.

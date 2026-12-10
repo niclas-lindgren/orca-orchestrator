@@ -96,11 +96,11 @@ describe("durable review submission", () => {
     }
   });
 
-  it("reconciles a delivered send after transport loss and never clicks twice", () => {
+  it("does not attribute a click-error result to a first request, then reconciles it and never clicks twice", () => {
     const f = browser(); f.state.afterClickError = "browser_host_unavailable";
-    // The click reported a transport error but the message is on the page: the bounded read-only re-reads confirm
-    // it in the same call, and no second click happens.
-    expect(reviewSend(options(f))).toMatchObject({ ok: true, submission: "confirmed", reconciled: true, clickError: "browser_host_unavailable" });
+    // The click reported an error, so a first request cannot be tied to the conversation it landed in: it stays
+    // unconfirmed even though the page already shows the message.
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_host_unavailable" });
     const record = readFileSync(sendStatePaths(stateDir, "p").record, "utf8");
     f.state.afterClickError = "";
     const before = f.calls.length;
@@ -340,18 +340,26 @@ describe("send evidence when the page is not ready or the click fails", () => {
     (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
     const r = reviewSend(options(f));
     expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
-    expect(JSON.stringify(r)).toContain("nothing was filled or clicked");
+    expect(JSON.stringify(r)).toContain("still disabled with the request filled");
     expect(f.state.clicks).toBe(0);
-    expect(f.calls.some((a) => a[0] === "fill")).toBe(false);
+    // The draft is filled first, because filling is what normally enables Send.
+    expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
   });
 
-  it("reports a failed click as unconfirmed with the draft evidence, and never clicks twice", () => {
-    const f = browser(); f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
-    const r = reviewSend(options(f));
-    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
-    expect(r.evidence).toMatchObject({ clickError: "browser_error", draftIntact: true });
-    expect(JSON.stringify(r)).toContain("not proof");
-    expect(f.state.clicks).toBe(1);
+  it("reports a failed click as unconfirmed, with the draft evidence, and never clicks twice", () => {
+    // A first request is never attributed to a conversation after a click error.
+    const first = browser(); first.state.afterClickError = "browser_error"; first.state.suppressSubmit = true;
+    expect(reviewSend(options(first))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
+    expect(first.state.clicks).toBe(1);
+    // Once a request is confirmed, a later click error keeps the draft evidence for the operator.
+    const f = browser();
+    const dir = join(stateDir, "second");
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "first" })).toMatchObject({ ok: true, submission: "confirmed" });
+    f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
+    const r = reviewSend({ ...options(f), stateDir: dir, message: "second" });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error", evidence: { clickError: "browser_error", draftMatchesRequest: true } });
+    expect(r.detail).toContain("suggests it was not submitted");
+    expect(f.state.clicks).toBe(2);
   });
 
   it("accepts the exact earlier request file to prove a legacy baseline, and still refuses a wrong one", () => {
@@ -365,5 +373,58 @@ describe("send evidence when the page is not ready or the click fails", () => {
     expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "first request" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("submission identity is not weakened (PR #38 review 3)", () => {
+  it("never treats a whitespace-only difference between different words or numbers as the same request", () => {
+    const pairs: Array<[string, string]> = [["Review issue 12 34", "Review issue 1234"], ["Review a b", "Review ab"], ["x = 1 2", "x = 12"], ["- Do not merge", "- Donotmerge"], ["Check access token", "Check accesstoken"]];
+    for (const [i, [sent, shown]] of pairs.entries()) {
+      const f = browser();
+      const exec = ((command: string, args: string[]) => {
+        const r = f.exec(command, args);
+        if (args[0] === "click") f.state.messages = [shown];
+        return r;
+      }) as never;
+      expect(reviewSend({ ...options(f), stateDir: join(stateDir, `case-${i}`), message: sent, exec })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    }
+  });
+
+  it("still confirms renderer-only formatting changes around links and paragraph breaks", () => {
+    const f = browser();
+    const exec = ((command: string, args: string[]) => {
+      const r = f.exec(command, args);
+      if (args[0] === "click") f.state.messages = ["Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph."];
+      return r;
+    }) as never;
+    expect(reviewSend({ ...options(f), message: "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.", exec })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("refuses to attribute a first request whose recorded intent did not start on the project landing page", () => {
+    const f = browser();
+    const dir = join(stateDir, "landing");
+    // An intent recorded from a conversation page for a first request cannot be attributed to the result.
+    expect(reviewSend({ ...options(f), stateDir: dir, message: "review" })).toMatchObject({ ok: true });
+    const path = sendStatePaths(dir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, state: "attempted", url: CHAT, sentUrl: undefined }));
+    f.state.messages = [];
+    expect(reviewReconcile({ ...options(f), stateDir: dir })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(JSON.stringify(reviewReconcile({ ...options(f), stateDir: dir }))).toContain("landing page");
+  });
+
+  it("fails closed when a click error lands on an existing conversation with the same request (first send)", () => {
+    const f = browser();
+    const base = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      // The click fails and the page navigates to an older conversation that already holds this exact text.
+      if (args[0] === "click") { f.state.clicks += 1; f.state.messages = ["review"]; f.state.url = CHAT; return { status: 1, stdout: "", stderr: "click failed" }; }
+      return base(command, args);
+    }) as never;
+    const r = reviewSend({ ...options(f), exec });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    expect(r.observedUrl).toBe(CHAT);
+    expect(f.state.clicks).toBe(1);
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
   });
 });

@@ -20,8 +20,11 @@ const DISCLAIMER = "ChatGPT can make mistakes";
 /** @typedef {{status: number | null, stdout: string, stderr: string}} ExecResult */
 /** @typedef {(command: string, args: string[], cwd: string) => ExecResult} Exec */
 /** @type {Exec} */
-const defaultExec = (command, args, cwd) =>
-  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+// Browser transport calls are bounded so a hung desktop bridge cannot stall a guarded receipt; a timed-out read is
+// ambiguous and never authorizes a click.
+export const BROWSER_CALL_TIMEOUT_MS = 20_000;
+const defaultExec = (command, args, cwd, options) =>
+  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: options?.timeoutMs ?? BROWSER_CALL_TIMEOUT_MS });
 /** @type {(ms: number) => void} */
 const defaultSleep = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -283,12 +286,19 @@ function submittedMessages(exec, cwd, pageId, url) {
   } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
 }
 
-// ChatGPT's current layout renders the submitted prompt with its own whitespace (links on their own lines,
-// paragraph breaks collapsed), so the exact normalized hash can differ for a message that was delivered
-// verbatim. A hash of the same request with all whitespace removed is accepted as equal evidence; it still ties
-// the visible message to this exact request text and nothing else.
-const squash = (text) => String(text).replace(/\s+/g, "");
-export const looseMessageHash = (text) => messageHash(squash(text));
+// ChatGPT re-renders the submitted prompt with its own formatting: CRLF differences, paragraph breaks collapsed,
+// and line breaks inserted around links and punctuation. That makes the exact normalized hash differ for a
+// message delivered verbatim. The renderer-normalized hash below only undoes those observed rendering effects:
+// whitespace runs collapse to one space, and pure-punctuation or URL tokens are glued to their neighbours. Words
+// and numbers are never merged, so "issue 12 34" and "issue 1234" stay different messages.
+export const rendererNormalized = (text) =>
+  String(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\s+/g, " ")              // rendering collapses paragraph breaks and wraps lines
+    .replace(/\s+(?=[([{<"\'`])/g, "")  // no space before an opening bracket or quote
+    .replace(/([([{<"\'`])\s+/g, "$1")  // no space after one
+    .replace(/\s+(?=[)\]}>.,;:!?\'"`])/g, ""); // no space before closing punctuation
+export const looseMessageHash = (text) => messageHash(rendererNormalized(text));
 /** A legacy intent has no loose hash; an operator-supplied exact prior request proves it without weakening the check. */
 const priorLooseHash = (intent, priorMessage) =>
   intent?.looseHash ?? (priorMessage && messageHash(normDraft(priorMessage)) === intent?.messageHash ? looseMessageHash(priorMessage) : undefined);
@@ -305,6 +315,11 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
       (conversationId(intent.url) && found.url !== intent.url) ||
       (intent.sentUrl && found.url !== intent.sentUrl)) {
     return refuse("SEND_UNCONFIRMED", "The pinned page is not the intended conversation; do not resend.");
+  }
+  // A first request must prove it started from the project landing page: from anywhere else, a conversation that
+  // merely contains the same text cannot be told apart from one that predates this attempt.
+  if (intent.beforeCount === 0 && intent.url !== reviewProjectUrl()) {
+    return refuse("SEND_UNCONFIRMED", "This intent records a first request that did not start from the project landing page, so the resulting conversation cannot be attributed to it; do not resend.");
   }
   const submitted = submittedMessages(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
@@ -364,10 +379,10 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!before.ok) return before;
     const composer = findRef(before.refs, "textbox", composerNames());
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
-    // A disabled Send cannot submit anything: refuse before filling or clicking, with the page-state evidence.
+    // A positively identified load error means nothing can be submitted: refuse before filling anything.
     const page = pageState(exec, repoRoot, pageId, focused.url);
-    if (page?.sendDisabled === true) {
-      return { ...refuse("SEND_DISABLED", `Send is disabled on this page${page.loadErrors.length ? ` (${page.loadErrors.join(", ")})` : ""}; nothing was filled or clicked, so nothing was sent. Wait for ChatGPT to finish loading (or click Retry) and retry.`), pageState: page };
+    if (page?.loadErrors?.length) {
+      return { ...refuse("SEND_DISABLED", `This page reports ${page.loadErrors.join(", ")}, so it cannot submit; nothing was filled or clicked. Wait for ChatGPT to finish loading (or click Retry) and retry.`), pageState: page };
     }
     const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!existingDraft.ok) return existingDraft;
@@ -381,6 +396,12 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!after.ok) return after;
     const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
     if (!send) return refuse("SEND_MISSING", after.origin);
+    // The draft is filled, so Send should now be enabled; a still-disabled Send cannot submit (checked with the
+    // filled draft in place, before the intent is persisted or anything is clicked).
+    const ready = pageState(exec, repoRoot, pageId, focused.url);
+    if (ready?.sendDisabled === true) {
+      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Wait for ChatGPT to finish loading and retry.`), pageState: ready };
+    }
     const current = submittedMessages(exec, repoRoot, pageId, focused.url);
     if (!current.ok) return current;
     if (JSON.stringify(current.messages) !== JSON.stringify(baseline.messages)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
@@ -394,7 +415,8 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
     // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
     let sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
-    for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code); i += 1) {
+    const settleBy = Date.now() + confirmAttempts * confirmIntervalMs;
+    for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code) && Date.now() < settleBy; i += 1) {
       sleep(confirmIntervalMs);
       sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
     }
@@ -423,6 +445,11 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
     sleep(confirmIntervalMs);
     sent = reconcileIntent(exec, cwd, pageId, message, intent);
   }
+  // A failed click gives no proof that this attempt created the conversation. For a first request, a navigated
+  // page showing the same text may be an older conversation in the project, so it is never confirmed here.
+  if (intent.beforeCount === 0 && sent.ok) {
+    return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
+  }
   if (sent.ok) {
     writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
     return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
@@ -431,11 +458,11 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
   const state = pageState(exec, cwd, pageId, url);
   const evidence = {
     clickError: clicked.code ?? "CLICK_FAILED",
-    draftIntact: draft.ok ? Boolean(normDraft(draft.text)) : null,
+    draftMatchesRequest: draft.ok ? normDraft(draft.text) === normDraft(message) : null,
     ...(state ? { sendDisabled: state.sendDisabled, loadErrors: state.loadErrors } : {}),
   };
   return {
-    ...refuse("SEND_UNCONFIRMED", `Send was clicked but the browser reported ${evidence.clickError}, and the submission could not be confirmed.${evidence.draftIntact ? " The composer still holds the text, which suggests it was not submitted, but that is not proof." : ""} Restore the browser if needed and run review-reconcile with the same page/message file; do not resend.`),
+    ...refuse("SEND_UNCONFIRMED", `Send was clicked but the browser reported ${evidence.clickError}, and the submission could not be confirmed.${evidence.draftMatchesRequest ? " The composer still holds this exact request, which suggests it was not submitted, but that is not proof." : ""} Restore the browser if needed and run review-reconcile with the same page/message file; do not resend.`),
     causeCode: clicked.code ?? "CLICK_FAILED",
     pageId,
     evidence,

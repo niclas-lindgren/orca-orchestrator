@@ -45,6 +45,7 @@ type State = {
   bridgeScoped?: boolean;
   projectLoadFailed?: boolean;
   sendDisabled?: boolean;
+  disabledUntilDraft?: boolean;
   messages?: string[];
 };
 
@@ -74,7 +75,7 @@ function fakeOrca(over: Partial<State> = {}) {
     const [cmd, sub] = a;
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
     if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled"))
-      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? false, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
+      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false), loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
     if (["fill", "click", "snapshot", "eval"].includes(cmd)) {
@@ -575,10 +576,20 @@ describe("page-state evidence before sending", () => {
     expect(f.calls.some((c) => c.startsWith("tab close"))).toBe(true);
   });
 
-  it("refuses a disabled Send before filling anything", () => {
+  it("checks a still-disabled Send with the draft filled, after filling but before any click", () => {
     const f = fakeOrca({ sendDisabled: true });
     const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
     expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
-    expect(f.calls.some((c) => c.startsWith("fill") || c.startsWith("click"))).toBe(false);
+    expect(f.calls.some((c) => c.startsWith("fill"))).toBe(true);
+    expect(f.calls.some((c) => c.startsWith("click"))).toBe(false);
+    // Nothing was recorded as an attempted send, because nothing was clicked.
+    expect(f.calls.some((c) => c.startsWith("eval") && c.includes("sendDisabled"))).toBe(true);
+  });
+
+  it("allows an ordinary empty composer whose Send is disabled until the draft is filled", () => {
+    const f = fakeOrca({ disabledUntilDraft: true });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
   });
 });
