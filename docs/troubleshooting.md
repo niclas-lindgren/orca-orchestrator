@@ -53,9 +53,9 @@ Nothing is delivered, and ChatGPT's own Retry did not clear it; new tabs from th
 `chatgpt.com/`.
 
 `review-send` correctly returns `SEND_UNCONFIRMED` (a clicked Send can always be ambiguous) and does not resend. This
-is a ChatGPT/project-side failure, not the adapter. Wait for the project to work again, then reconcile the same page
-and message file; only an operator may decide to send again, and from the same page, after the page visibly shows
-the earlier attempt failed.
+is a ChatGPT/project-side failure, not the adapter. Because nothing was delivered, starting a **new review chat in the
+same project** (project landing page, fresh page id) is the honest way to proceed; retrying the same page stays
+forbidden until it is reconciled. A new chat outside the configured project is refused by design.
 
 ## Tab discovery on the desktop bridge
 
