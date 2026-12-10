@@ -55,6 +55,11 @@ Nothing is delivered, and ChatGPT's own Retry did not clear it; new tabs from th
 `review-send` correctly returns `SEND_UNCONFIRMED` (a clicked Send can always be ambiguous) and does not resend. This
 is a ChatGPT/project-side failure, not the adapter.
 
+A link in the request can also block sending: this ChatGPT build checks project permissions for a composer link and,
+when that check fails, keeps Send disabled with "Couldn't check project permissions. Retry to attach files". Verified
+live by toggling only the URL. Name the repository and pull request number in words instead; the reviewer reads the PR
+itself. `review-send` reports this as `SEND_DISABLED_LINK` and clicks nothing.
+
 A chat-list load error alone is not a send blocker: a project landing page showing "Could not load project chats"
 did create a new conversation and answer. The adapter reports that page state but still sends, and refuses only when
 Send stays disabled with the draft in place. Because nothing was delivered, starting a **new review chat in the

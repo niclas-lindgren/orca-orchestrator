@@ -197,8 +197,12 @@ export function composerDraftText(element) {
 const PAGE_STATE_JS = `(() => {
   const main = document.querySelector('main')?.innerText || '';
   const send = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || ''));
+  const composer = document.querySelector('#prompt-textarea, [contenteditable=true]');
   return JSON.stringify({
     sendDisabled: send ? Boolean(send.disabled) : null,
+    // A link in the composer makes some ChatGPT builds check project permissions before sending; when that check
+    // fails, Send stays disabled and the page shows "Couldn't check project permissions. Retry to attach files".
+    composerHasLink: Boolean(composer && (composer.querySelector('a[href]') || /https?:\/\/\S+/.test(composer.innerText || ""))),
     loadErrors: [/could(?:n't| not) load (?:project )?chats/i, /can.t load projects/i].some((re) => re.test(main)) ? ['project-load-failed'] : [],
   });
 })()`;
@@ -208,7 +212,11 @@ function pageState(exec, cwd, pageId, url) {
   if (!r.ok) return null;
   try {
     const parsed = JSON.parse(r.text);
-    return { sendDisabled: typeof parsed?.sendDisabled === "boolean" ? parsed.sendDisabled : null, loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [] };
+    return {
+      sendDisabled: typeof parsed?.sendDisabled === "boolean" ? parsed.sendDisabled : null,
+      composerHasLink: parsed?.composerHasLink === true,
+      loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [],
+    };
   } catch { return null; }
 }
 
@@ -491,6 +499,9 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // The draft is filled, so Send should now be enabled; a still-disabled Send cannot submit (checked with the
     // filled draft in place, before the intent is persisted or anything is clicked).
     const ready = pageState(exec, repoRoot, pageId, focused.url);
+    if (ready?.sendDisabled === true && ready.composerHasLink) {
+      return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
+    }
     if (ready?.sendDisabled === true) {
       return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. The ChatGPT client is not accepting input: check its own banner and the account, then retry.`), pageState: ready };
     }

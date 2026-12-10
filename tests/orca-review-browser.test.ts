@@ -46,6 +46,7 @@ type State = {
   workerScoped?: boolean;
   bridgeScoped?: boolean;
   projectLoadFailed?: boolean;
+  composerHasLink?: boolean;
   sendDisabled?: boolean;
   disabledUntilDraft?: boolean;
   messages?: string[];
@@ -78,7 +79,7 @@ function fakeOrca(over: Partial<State> = {}) {
     const [cmd, sub] = a;
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
     if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled"))
-      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false), loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
+      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false), composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
     if (["fill", "click", "snapshot", "eval"].includes(cmd)) {
@@ -588,6 +589,14 @@ describe("page-state evidence before sending", () => {
     // Verified live: "Could not load project chats" does not stop a new chat from submitting.
     const f = fakeOrca({ projectLoadFailed: true });
     expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("names a link in the composer as the cause when Send stays disabled", () => {
+    const f = fakeOrca({ sendDisabled: true, composerHasLink: true });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "see https://example.com/x", sleep: () => {} });
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED_LINK" });
+    expect(r.detail).toContain("repository and number");
+    expect(f.calls.some((c) => c.startsWith("click"))).toBe(false);
   });
 
   it("checks a still-disabled Send with the draft filled, after filling but before any click", () => {
