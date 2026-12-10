@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
-import { reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedPromptEntries, submittedUserMessages } from "../src/orca/review-browser.mjs";
+import { isPlaceholderConversation, reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedPromptEntries, submittedUserMessages } from "../src/orca/review-browser.mjs";
 import { acquireSendLock, messageHash as messageHashFor, sendStatePaths } from "../src/orca/review-send-state.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
+import { useFixtureConfig } from "./fixtures/config.mjs";
 
 const PROJECT = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655/project";
 const CHAT = PROJECT.replace(/project$/, "c/review-1");
@@ -49,7 +50,7 @@ function browser() {
     }
     if (args[0] === "click") {
       state.clicks++;
-      if (!state.suppressSubmit) { state.messages.push(state.draft); state.draft = ""; state.url = CHAT; }
+      if (!state.suppressSubmit) { state.messages.push(state.draft); state.draft = ""; state.url = state.sentUrl ?? CHAT; }
       return state.afterClickError ? fail(state.afterClickError) : ok({});
     }
     if (args[0] === "eval") {
@@ -473,5 +474,25 @@ describe("virtualized conversations", () => {
     expect(reviewSend({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: true });
     f.state.messages = ["a different request"];
     expect(reviewReconcile({ ...options(f), stateDir: dir, message: "the first review request" })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+});
+
+describe("placeholder conversation ids", () => {
+  it("confirms after the placeholder is replaced by the real conversation id, but only with matching prompt evidence", () => {
+    useFixtureConfig({ review: { projectId: "g-p-6a3f627992648191a41d0b2097584655", projectName: "Campsty", allowOutsideProject: true } });
+    const f = browser();
+    // An outside chat: the click lands on the placeholder URL, then the page settles on a real conversation id.
+    f.state.url = "https://chatgpt.com/";
+    f.state.sentUrl = "https://chatgpt.com/c/local-chatgpt%3Aabc-1";
+    const dir = join(stateDir, "placeholder");
+    expect(reviewSend({ ...options(f), stateDir: dir })).toMatchObject({ ok: true, submission: "confirmed" });
+    const record = JSON.parse(readFileSync(sendStatePaths(dir, "p").record, "utf8"));
+    expect(isPlaceholderConversation(record.sentUrl)).toBe(true);
+    const settled = "https://chatgpt.com/c/real-1234";
+    f.state.url = settled;
+    expect(reviewReconcile({ ...options(f), stateDir: dir })).toMatchObject({ ok: true, url: settled });
+    // The placeholder is not accepted without the request still being the last submitted prompt.
+    f.state.messages = ["something else"];
+    expect(reviewReconcile({ ...options(f), stateDir: dir })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
   });
 });

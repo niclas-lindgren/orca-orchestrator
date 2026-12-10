@@ -18,6 +18,14 @@ export const reviewProjectId = () => requireSetting("review.projectId");
 export const outsideProjectAllowed = () => peekConfig()?.review?.allowOutsideProject === true;
 export const OUTSIDE_LANDING_URL = "https://chatgpt.com/";
 /** A plain chatgpt.com chat (no project path). Project URLs of another project are never outside chats. */
+// ChatGPT shows a placeholder conversation id ("c/local-chatgpt:<uuid>") until the server assigns the real one, so a
+// recorded sentUrl can be a placeholder for the same conversation now shown with a real id. The prompt evidence is
+// still required before anything is confirmed.
+export const isPlaceholderConversation = (url) => /\/c\/local-chatgpt(%3A|:)/i.test(String(url ?? ""));
+const sameConversation = (recorded, current, outside) =>
+  recorded === current ||
+  (isPlaceholderConversation(recorded) && (outside ? isOutsideChatUrl(current, { conversation: true }) : isReviewProjectUrl(current, { conversation: true })));
+
 export function isOutsideChatUrl(url, { conversation = false } = {}) {
   try {
     const u = new URL(url);
@@ -416,8 +424,8 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
     ? isOutsideChatUrl(found.url, { conversation: true }) && found.outsideProject === true
     : isReviewProjectUrl(found.url, { conversation: true }) && found.outsideProject === false;
   if (!rightKind ||
-      (conversationId(intent.url) && found.url !== intent.url) ||
-      (intent.sentUrl && found.url !== intent.sentUrl)) {
+      (conversationId(intent.url) && !sameConversation(intent.url, found.url, intent.outsideProject === true)) ||
+      (intent.sentUrl && !sameConversation(intent.sentUrl, found.url, intent.outsideProject === true))) {
     return refuse("SEND_UNCONFIRMED", "The pinned page is not the intended conversation; do not resend.");
   }
   // A first request must prove it started from the project landing page: from anywhere else, a conversation that
@@ -470,7 +478,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const baseline = { ok: true, messages: baselineRead.entries.map((e) => e.text) };
     const baselineLastId = baselineRead.entries.at(-1)?.id ?? null;
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
-    if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
+    if (previous && (previous.pageId !== pageId || !sameConversation(previous.sentUrl, focused.url, previous.outsideProject === true) ||
         !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHash(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
       const lastText = baselineRead.entries.at(-1)?.text ?? "";
       if (previous && previous.looseHash === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
