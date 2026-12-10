@@ -67,6 +67,12 @@ same project** (project landing page, fresh page id) is the honest way to procee
 forbidden until it is reconciled. A new chat outside the configured project is refused by default; with the explicit
 `review.allowOutsideProject: true` opt-in, `review-open` falls back to a plain chat and every receipt records it.
 
+## The page stops accepting a message
+
+Reload the tab in the hosting browser. Observed repeatedly on Orca 1.4.302: after a reload the composer and Send work again, and a short URL-free request is delivered first time. Moving the pointer or other input activity made no difference; these are page-state failures, not input detection.
+
+If a reply stops mid-sentence, the client truncated it. Ask for the blocking findings first and the rest in a follow-up.
+
 ## A new chat already contains a draft, or Send stays disabled with text in the composer
 
 ChatGPT carries an unsent draft into new chats, so a freshly opened chat can arrive with text in the composer. The

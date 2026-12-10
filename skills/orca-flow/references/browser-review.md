@@ -17,6 +17,12 @@ The review adapter honors `ORCA_CLI_COMMAND` when set. It discovers tabs with `t
 
 ## Keep the request small
 
+Pointers are enough. The reviewer reads the pushed repository, the PR diff, the files and CI on its own, so the request only needs the repository name, the PR **number** (never a URL), the exact head SHA, and the file paths worth examining. A 200-300 character request is normal, and it was the one that delivered reliably.
+
+If a send starts failing while the page shows text, reload the page in the hosting browser: a reload restored a working composer every time it was tried. Moving the pointer or other activity does not help, because these are page-state problems (a disabled Send, an unregistered fill, a page stuck before navigation), not input detection.
+
+ChatGPT sometimes truncates its own long replies (observed around 1,000 characters: the answer stops mid-sentence while the page still shows the disclaimer). Ask for the blocking findings first, then the rest in a follow-up.
+
 Do not put the diff or source in the request. The reviewing ChatGPT reads the pushed GitHub PR itself: in the review of PR #38 it confirmed the exact head SHA, commits ahead/behind the merge base, the CI workflow results, and read the changed files and tests, from the PR URL alone. Send the repository, PR URL, exact head SHA, acceptance criteria and any evidence you want checked, and ask it to confirm the head. A pasted diff makes the request large (slower to deliver and to verify) and can disagree with the head. Push the head first. If the reply says it cannot read the PR or head, send a targeted follow-up with only the excerpts it names.
 
 Why this matters for delivery evidence (observed in the PR #38 review on Orca 1.4.302 with the current ChatGPT web layout): ChatGPT clamps the displayed user message (a 21 KB request rendered as ~10 KB), so a long request can never be hash-matched; the page passes through a transient `chatgpt.com/c/local-chatgpt:…` URL after Send; and the new virtualized-turn layout does not render the prompt at all while the reply is being generated. `review-send` therefore re-reads (read-only, never clicks again) for a bounded time, reads the new layout's `data-accepted-prompt-id` prompt, and otherwise returns `SEND_UNCONFIRMED`. If that happens the request was probably delivered: do not resend; wait for the reply to finish, then re-run `review-send` with the same request file (reconcile only) or `review-reconcile`, then `review-wait`/`review-read`.
