@@ -287,8 +287,13 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
     if (findRef(snap.refs, "textbox", composerNames())) {
-      if (focused.outsideProject === false && focused.url !== reviewProjectUrl()) {
+      if (focused.outsideProject !== false || focused.url !== reviewProjectUrl()) {
         return refuse("OPEN_WRONG_LANDING", `review-open must land on the project page ${reviewProjectUrl()}, not ${focused.url}; nothing was sent.`);
+      }
+      // Revalidate immediately before reporting readiness: the page can navigate while the snapshot is polled.
+      const still = focus(exec, repoRoot, pageId);
+      if (!still.ok || still.url !== reviewProjectUrl() || still.outsideProject !== false) {
+        return refuse("OPEN_WRONG_LANDING", `the page moved away from ${reviewProjectUrl()} while it was loading; nothing was sent.`);
       }
       return { ok: true, pageId, url: focused.url, outsideProject: focused.outsideProject === true };
     }
@@ -325,8 +330,12 @@ function reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs,
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
     if (findRef(snap.refs, "textbox", composerNames())) {
-      if (focused.url !== OUTSIDE_LANDING_URL) {
+      if (focused.url !== OUTSIDE_LANDING_URL || focused.outsideProject !== true) {
         return refuse("OPEN_WRONG_LANDING", `the fallback must land on ${OUTSIDE_LANDING_URL}, not ${focused.url}; nothing was sent.`);
+      }
+      const still = focus(exec, repoRoot, pageId);
+      if (!still.ok || still.url !== OUTSIDE_LANDING_URL || still.outsideProject !== true) {
+        return refuse("OPEN_WRONG_LANDING", `the fallback page moved away from ${OUTSIDE_LANDING_URL} while it was loading; nothing was sent.`);
       }
       return { ok: true, pageId, url: focused.url, outsideProject: true, outsideProjectReason: reason,
         note: "review.allowOutsideProject is enabled and the configured project view would not load; this chat is NOT in the review project, and every receipt records that." };
@@ -478,7 +487,7 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
   const last = submitted.entries.at(-1);
-  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash, ...(last?.id ? { lastId: last.id } : {}) };
+  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash, outsideProject: intent.outsideProject === true, ...(last?.id ? { lastId: last.id } : {}) };
 }
 
 /** Read-only reconciliation: never fills, clicks, creates a chat, clears a lock or retries a send. */
@@ -680,7 +689,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     }
     if (!sent.ok) return sent;
     writeSendIntent(paths, { ...attempted, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}) });
-    return { ...sent, reconciled: false };
+    return { ...sent, reconciled: false, outsideProject: attempted.outsideProject === true };
   } catch (error) {
     return refuse("SEND_STATE_UNAVAILABLE", `Send state could not be safely read or written; preserve the page and reconcile before any retry. ${String(error.message).slice(0, 200)}`);
   } finally {
