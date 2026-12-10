@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
@@ -135,8 +135,9 @@ describe("durable review submission", () => {
 
   it("does not accept an old identical user message as a new submission", () => {
     const f = browser(); f.state.url = CHAT; f.state.messages = ["review"]; f.state.suppressSubmit = true;
-    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
-    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+    // From inside an existing conversation a first request is refused before anything is typed.
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_NOT_FROM_LANDING" });
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_INTENT_MISMATCH" });
   });
 
   it("serializes page sends and leaves crash locks intact during read-only reconciliation", () => {
@@ -539,8 +540,9 @@ describe("click persistence and read attribution (review of 9fc26ed)", () => {
     const base = f.exec;
     const exec = ((command: string, args: string[], cwd: string) => {
       const r = base(command, args, cwd);
-      // Let the pre-click intent write succeed, then make the post-click write fail (the record path becomes a dir).
-      if (args[0] === "click") mkdirSync(record, { recursive: true });
+      // Let the pre-click intent write succeed, then make the post-click write fail: the record path becomes a
+      // directory, so the rename inside the second write cannot succeed.
+      if (args[0] === "click") { rmSync(record, { force: true }); mkdirSync(record, { recursive: true }); }
       return r;
     }) as never;
     const r = reviewSend({ ...options(f), stateDir: dir, exec });

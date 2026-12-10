@@ -458,7 +458,7 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   const submitted = messageEntries(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
   const lastEntry = submitted.entries.at(-1);
-  if (intent.sentLastId && lastEntry?.id && lastEntry.id !== intent.sentLastId) {
+  if (intent.sentLastId !== undefined && lastEntry?.id !== intent.sentLastId) {
     return refuse("SEND_UNCONFIRMED", "The conversation's newest prompt is not the one this page recorded as submitted; do not resend.");
   }
   if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
@@ -551,7 +551,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous && typeof previous.sentLastId !== "string") {
       return refuse("SEND_UNATTRIBUTED", "The previous confirmed send on this page recorded no prompt identity, so a follow-up here cannot be attributed; start a new review chat.");
     }
-    if (previous && baselineRead.entries.at(-1)?.id && previous.sentLastId !== baselineRead.entries.at(-1)?.id) {
+    if (previous && baselineRead.entries.at(-1)?.id !== previous.sentLastId) {
       return refuse("SEND_BASELINE_CHANGED", "The conversation's newest prompt is not the one this page recorded; inspect it before continuing.");
     }
     if (previous && (previous.pageId !== pageId || !sameConversation(previous.sentUrl, focused.url, previous.outsideProject === true) ||
@@ -572,6 +572,11 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
       composer = findRef(before.refs, "textbox", composerNames());
     }
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
+    // A first request is only attributable when it starts a new chat: from inside an existing conversation it could be
+    // indistinguishable from a follow-up to something else.
+    if (!previous && conversationId(focused.url)) {
+      return refuse("SEND_NOT_FROM_LANDING", "The first request for this page must start a new chat (the project landing page or the plain new chat), not an existing conversation; nothing was typed or sent.");
+    }
     // A chat-list load error ("Could not load project chats") does not prevent submitting from a new chat: verified
     // live, a project landing page with that error created a new conversation normally. It is reported, not fatal;
     // the hard gate is whether Send is enabled once the draft is in place.
@@ -784,6 +789,13 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, st
   }
   if (typeof intent.sentLastId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(intent.sentLastId)) {
     return refuse("READ_NOT_BOUND", "This page has no confirmed prompt identity recorded, so a reply cannot be attributed to its request.");
+  }
+  {
+    const newest = messageEntries(exec, repoRoot, pageId, found.tab.url);
+    if (!newest.ok) return newest;
+    if (newest.entries.at(-1)?.id !== intent.sentLastId) {
+      return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation's newest prompt is not the one this page recorded, so its reply cannot be attributed to that request.");
+    }
   }
   const reply = evaluate(exec, repoRoot, pageId, REPLY_JS_FOR(intent.sentLastId), found.tab.url);
   if (!reply.ok) return reply;
