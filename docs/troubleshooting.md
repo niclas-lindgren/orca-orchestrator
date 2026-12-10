@@ -55,7 +55,8 @@ Nothing is delivered, and ChatGPT's own Retry did not clear it; new tabs from th
 `review-send` correctly returns `SEND_UNCONFIRMED` (a clicked Send can always be ambiguous) and does not resend. This
 is a ChatGPT/project-side failure, not the adapter. Because nothing was delivered, starting a **new review chat in the
 same project** (project landing page, fresh page id) is the honest way to proceed; retrying the same page stays
-forbidden until it is reconciled. A new chat outside the configured project is refused by design.
+forbidden until it is reconciled. A new chat outside the configured project is refused by default; with the explicit
+`review.allowOutsideProject: true` opt-in, `review-open` falls back to a plain chat and every receipt records it.
 
 ## Tab discovery on the desktop bridge
 

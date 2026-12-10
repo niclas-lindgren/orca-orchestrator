@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { normalizeConfig } from "../src/config.mjs";
 import { useFixtureConfig } from "./fixtures/config.mjs";
+import { sendStatePaths } from "../src/orca/review-send-state.mjs";
 import {
   composerDraftText,
   reviewProjectUrl,
@@ -14,6 +15,7 @@ import {
   reviewCheck,
   reviewOpen,
   reviewRead,
+  reviewReconcile,
   reviewSend as sendReview,
   reviewWait,
 } from "../src/orca/review-browser.mjs";
@@ -597,5 +599,49 @@ describe("page-state evidence before sending", () => {
     const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
     expect(r).toMatchObject({ ok: true, submission: "confirmed" });
     expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
+  });
+});
+
+describe("opt-in review chat outside the project (review.allowOutsideProject)", () => {
+  const outside = (f: ReturnType<typeof fakeOrca>) => {
+    // The project view never renders a composer; the plain chat does.
+    const base = f.exec;
+    return ((c: string, args: string[], cwd: string) => {
+      if (c !== "git" && args[0] === "tab" && args[1] === "create" && String(args[args.indexOf("--url") + 1]).includes("/project"))
+        return { status: 0, stderr: "", stdout: JSON.stringify({ ok: true, result: { browserPageId: PAGE } }) };
+      return base(c, args, cwd);
+    }) as never;
+  };
+
+  it("is off by default: a plain chat is refused as the wrong project", () => {
+    const f = fakeOrca({ url: "https://chatgpt.com/" });
+    expect(reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: false, code: "WRONG_PROJECT" });
+  });
+
+  it("accepts a plain chat for read/send when enabled, and marks the receipt", () => {
+    useFixtureConfig({ review: { projectId: "g-p-6a3f627992648191a41d0b2097584655", projectName: "Campsty", allowOutsideProject: true } });
+    const f = fakeOrca({ url: "https://chatgpt.com/c/abc-123", sentUrl: "https://chatgpt.com/c/abc-123", replies: ["Review text"] });
+    expect(reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: true, text: "Review text", outsideProject: true });
+    const g = fakeOrca({ url: "https://chatgpt.com/", sentUrl: "https://chatgpt.com/c/def-456" });
+    expect(reviewSend({ repoRoot: ".", exec: g.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
+  });
+
+  it("still refuses another project's chat and never mixes modes", () => {
+    useFixtureConfig({ review: { projectId: "g-p-6a3f627992648191a41d0b2097584655", projectName: "Campsty", allowOutsideProject: true } });
+    const other = fakeOrca({ url: "https://chatgpt.com/g/g-p-other1234567890abcde/project" });
+    expect(reviewRead({ repoRoot: ".", exec: other.exec, pageId: PAGE })).toMatchObject({ ok: false, code: "WRONG_PROJECT" });
+    // An intent recorded in an outside chat does not confirm a project conversation, or the reverse.
+    const f = fakeOrca({ url: "https://chatgpt.com/", sentUrl: "https://chatgpt.com/c/xyz-1" });
+    const dir = join(stateRoot, "outside");
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {}, stateDir: dir })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(dir, PAGE).record, "utf8"))).toMatchObject({ outsideProject: true, state: "sent" });
+    // The same intent must not confirm a project conversation that happens to follow it.
+    const back = fakeOrca({ url: "https://chatgpt.com/c/xyz-1", sentUrl: "https://chatgpt.com/c/xyz-1" });
+    back.state.url = PROJECT;
+    expect(reviewReconcile({ repoRoot: ".", exec: back.exec, pageId: PAGE, message: "m", stateDir: dir })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+
+  it("rejects a non-boolean config value", () => {
+    expect(() => normalizeConfig({ repo: "o/r", stateDir: ".s", review: { projectId: "g-p-1", projectName: "P", allowOutsideProject: "yes" } }, { repoRoot: "." })).toThrow(/allowOutsideProject/);
   });
 });

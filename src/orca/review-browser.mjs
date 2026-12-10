@@ -13,6 +13,22 @@ import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSend
 // (`review.projectId` / `review.projectName` in orca.config.json). The slug after the id is optional
 // in ChatGPT URLs, so the project is matched by its id.
 export const reviewProjectId = () => requireSetting("review.projectId");
+// Opt-in escape hatch, only for a project view that will not load. An outside chat is recorded as such in every
+// receipt, and a page may never mix the two modes.
+export const outsideProjectAllowed = () => peekConfig()?.review?.allowOutsideProject === true;
+export const OUTSIDE_LANDING_URL = "https://chatgpt.com/";
+/** A plain chatgpt.com chat (no project path). Project URLs of another project are never outside chats. */
+export function isOutsideChatUrl(url, { conversation = false } = {}) {
+  try {
+    const u = new URL(url);
+    if (u.origin !== "https://chatgpt.com") return false;
+    if (u.pathname.startsWith("/g/")) return false;
+    if (u.pathname === "/" || u.pathname === "") return !conversation;
+    return /^\/c\/[\w.%:-]+$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
 export const reviewProjectUrl = () => `https://chatgpt.com/g/${reviewProjectId()}/project`;
 const composerNames = () => ["Ask ChatGPT", `New chat in ${requireSetting("review.projectName")}`, "Reply to ChatGPT"];
 const DISCLAIMER = "ChatGPT can make mistakes";
@@ -136,8 +152,9 @@ function activeTab(exec, cwd, pageId) {
 function focus(exec, cwd, pageId, projectId = reviewProjectId()) {
   const found = activeTab(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.tab.url, { projectId })) return refuse("WRONG_PROJECT", found.tab.url);
-  return { ok: true, url: found.tab.url };
+  if (isReviewProjectUrl(found.tab.url, { projectId })) return { ok: true, url: found.tab.url, outsideProject: false };
+  if (outsideProjectAllowed() && isOutsideChatUrl(found.tab.url)) return { ok: true, url: found.tab.url, outsideProject: true };
+  return refuse("WRONG_PROJECT", found.tab.url);
 }
 
 // Orca's `snapshot` command does not accept `--expect-url` (it is read-only); the URL guard is applied to
@@ -225,8 +242,8 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
     return { ...refuse("PROFILE_NOT_CONTROLLABLE", "review.profileId is set but this host's browser is hosted by a desktop, which owns profiles. Select the profile on the desktop (open the review tab there) or remove review.profileId."), causeCode: created.code };
   }
   if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
-  const pageId = created.value.browserPageId;
-  const focused = focus(exec, repoRoot, pageId);
+  let pageId = created.value.browserPageId;
+  let focused = focus(exec, repoRoot, pageId);
   if (!focused.ok) return focused;
   // The page is still loading right after create; poll for the composer before giving up.
   let snap;
@@ -236,11 +253,16 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
     if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
-    if (findRef(snap.refs, "textbox", composerNames())) return { ok: true, pageId, url: focused.url };
+    if (findRef(snap.refs, "textbox", composerNames())) return { ok: true, pageId, url: focused.url, outsideProject: focused.outsideProject === true };
     if (i < attempts - 1) sleep(intervalMs);
   }
   const state = pageState(exec, repoRoot, pageId, focused.url);
   orca(exec, repoRoot, ["tab", "close", "--page", pageId]);
+  // Opt-in only: the project view itself will not load, so open a plain chat instead and say so in the receipt.
+  if (outsideProjectAllowed()) {
+    const fallback = reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs, profileId, reason: state?.loadErrors?.length ? "project-load-failed" : "composer-missing" });
+    return fallback;
+  }
   const loaded = state?.loadErrors?.length ? ` the page reports ${state.loadErrors.join(", ")} (ChatGPT's project view did not finish loading)` : "";
   return { ...refuse("COMPOSER_MISSING", `${snap?.origin ?? focused.url}: no composer appeared before the timeout.${loaded} Nothing was sent.`), ...(state ? { pageState: state } : {}) };
 }
@@ -251,6 +273,29 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
  * whether browser review is available; Orca status flags (desktopWindowStatus, identity/profile
  * support, a tab with loaded:false) are not evidence either way.
  */
+/** The opt-in fallback: a plain chatgpt.com chat, never presented as a project chat. */
+function reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs, profileId, reason }) {
+  const created = orca(exec, repoRoot, ["tab", "create", "--url", OUTSIDE_LANDING_URL, ...(profileId ? ["--profile", profileId] : [])]);
+  if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
+  const pageId = created.value.browserPageId;
+  const focused = focus(exec, repoRoot, pageId);
+  if (!focused.ok) return focused;
+  for (let i = 0; i < attempts; i += 1) {
+    const snap = snapshot(exec, repoRoot, pageId);
+    if (!snap.ok) return snap;
+    if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
+      return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
+    }
+    if (findRef(snap.refs, "textbox", composerNames())) {
+      return { ok: true, pageId, url: focused.url, outsideProject: true, outsideProjectReason: reason,
+        note: "review.allowOutsideProject is enabled and the configured project view would not load; this chat is NOT in the review project, and every receipt records that." };
+    }
+    if (i < attempts - 1) sleep(intervalMs);
+  }
+  orca(exec, repoRoot, ["tab", "close", "--page", pageId]);
+  return refuse("COMPOSER_MISSING", `${OUTSIDE_LANDING_URL}: no composer appeared in the fallback plain chat either. Nothing was sent.`);
+}
+
 export function reviewCheck(options) {
   const opened = reviewOpen(options);
   if (!opened.ok) return opened;
@@ -354,14 +399,19 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   }
   const found = focus(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.url, { conversation: true }) ||
+  // The page must still be the same kind of conversation this intent was recorded in: a project chat stays a
+  // project chat, and an opt-in outside chat stays outside.
+  const rightKind = intent.outsideProject
+    ? isOutsideChatUrl(found.url, { conversation: true }) && found.outsideProject === true
+    : isReviewProjectUrl(found.url, { conversation: true }) && found.outsideProject === false;
+  if (!rightKind ||
       (conversationId(intent.url) && found.url !== intent.url) ||
       (intent.sentUrl && found.url !== intent.sentUrl)) {
     return refuse("SEND_UNCONFIRMED", "The pinned page is not the intended conversation; do not resend.");
   }
   // A first request must prove it started from the project landing page: from anywhere else, a conversation that
   // merely contains the same text cannot be told apart from one that predates this attempt.
-  if (intent.beforeCount === 0 && intent.url !== reviewProjectUrl()) {
+  if (intent.beforeCount === 0 && intent.url !== (intent.outsideProject ? OUTSIDE_LANDING_URL : reviewProjectUrl())) {
     return refuse("SEND_UNCONFIRMED", "This intent records a first request that did not start from the project landing page, so the resulting conversation cannot be attributed to it; do not resend.");
   }
   const submitted = messageEntries(exec, cwd, pageId, found.url);
@@ -448,7 +498,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
     if (!currentEntries.ok) return currentEntries;
     if (JSON.stringify(currentEntries.entries) !== JSON.stringify(baselineRead.entries)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
-    const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
+    const intent = { version: 1, pageId, url: focused.url, outsideProject: focused.outsideProject === true, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
       messageHash: messageHash(normDraft(message)), looseHash: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
     // Failure/crash from this point is ambiguous even if the browser reports an error.
@@ -561,7 +611,8 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) 
   repoRoot = scope.cwd;
   const found = activeTab(exec, repoRoot, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.tab.url)) return refuse("WRONG_PROJECT", found.tab.url);
+  const inProject = isReviewProjectUrl(found.tab.url);
+  if (!inProject && !(outsideProjectAllowed() && isOutsideChatUrl(found.tab.url))) return refuse("WRONG_PROJECT", found.tab.url);
   const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
@@ -574,7 +625,7 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) 
   const body = parsed.reply.trim();
   const end = body.indexOf(DISCLAIMER);
   const complete = end >= 0;
-  return { ok: true, pageId, complete, text: complete ? body.slice(0, end + DISCLAIMER.length) : body };
+  return { ok: true, pageId, ...(inProject ? {} : { outsideProject: true }), complete, text: complete ? body.slice(0, end + DISCLAIMER.length) : body };
 }
 
 /** Poll until two consecutive complete reads match, or the timeout passes. */
@@ -666,8 +717,11 @@ export function reviewDelete({
   repoRoot = scope.cwd;
   const focused = focus(exec, repoRoot, pageId, projectId);
   if (!focused.ok) return focused;
-  if (!isReviewProjectUrl(focused.url, { conversation: true, projectId })) {
+  if (!focused.outsideProject && !isReviewProjectUrl(focused.url, { conversation: true, projectId })) {
     return refuse("NOT_A_PROJECT_CHAT", focused.url);
+  }
+  if (focused.outsideProject) {
+    return refuse("NOT_A_PROJECT_CHAT", "review-delete only deletes chats in the configured project; delete an outside chat by hand if you must.");
   }
   const deletedConversationId = conversationId(focused.url);
   if (!deletedConversationId) return refuse("NOT_A_PROJECT_CHAT", focused.url);

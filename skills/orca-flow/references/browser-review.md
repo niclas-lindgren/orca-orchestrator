@@ -25,7 +25,7 @@ Why this matters for delivery evidence (observed in the PR #38 review on Orca 1.
 
 If ChatGPT refuses the send itself — the page shows **Could not send this ChatGPT message** or **Couldn't check project permissions** — no message exists in that conversation, so nothing is duplicated by starting a **new review chat in the same project** for the same head (a fresh page has no send intent, and starting from the project landing page satisfies the first-send rule). That is different from retrying the same page, which stays forbidden until it is reconciled. Record the new page and conversation, and say in the handoff that the earlier conversation never received the request.
 
-A new chat outside the configured project is refused (`WRONG_PROJECT`) by design: review chats must live in the project, so that a verdict is tied to the repository's review context.
+A new chat outside the configured project is refused (`WRONG_PROJECT`) by default: review chats must live in the project so a verdict is tied to the repository's review context. Only the explicit `review.allowOutsideProject: true` opt-in allows it, and then every receipt and the send intent carry `outsideProject: true`; state the same in the handoff and say why the project was unavailable. Even then a *different* project's chat is refused, an outside chat never confirms a project conversation, and `review-delete` stays project-only.
 
 ## Submit once, reconcile uncertainty
 
