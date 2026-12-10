@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import { reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedUserMessages } from "../src/orca/review-browser.mjs";
-import { acquireSendLock, sendStatePaths } from "../src/orca/review-send-state.mjs";
+import { acquireSendLock, messageHash as messageHashFor, sendStatePaths } from "../src/orca/review-send-state.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 
 const PROJECT = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655/project";
@@ -58,6 +58,10 @@ function browser() {
         if (state.hydrateAfterReads > 0) { state.hydrateAfterReads -= 1; return ok({ result: JSON.stringify(state.messages.slice(0, -1)) }); }
         return ok({ result: JSON.stringify(state.messages) });
       }
+      if (js.includes("sendDisabled")) return ok({ result: JSON.stringify({
+        sendDisabled: state.sendDisabled ?? false,
+        loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [],
+      }) });
       if (js.includes("navigator.userAgent")) return ok({ result: JSON.stringify({ userAgent: "Macintosh Electron/45 Chromium/156", platform: "MacIntel", url: state.url }) });
       if (js.includes("first") || js.includes("fallback")) return ok({ result: JSON.stringify({ text: "review", fallback: false }) });
       if (js.includes("ChatGPT said")) return ok({ result: JSON.stringify({ reply: "", blocked: false }) });
@@ -94,7 +98,9 @@ describe("durable review submission", () => {
 
   it("reconciles a delivered send after transport loss and never clicks twice", () => {
     const f = browser(); f.state.afterClickError = "browser_host_unavailable";
-    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_host_unavailable" });
+    // The click reported a transport error but the message is on the page: the bounded read-only re-reads confirm
+    // it in the same call, and no second click happens.
+    expect(reviewSend(options(f))).toMatchObject({ ok: true, submission: "confirmed", reconciled: true, clickError: "browser_host_unavailable" });
     const record = readFileSync(sendStatePaths(stateDir, "p").record, "utf8");
     f.state.afterClickError = "";
     const before = f.calls.length;
@@ -325,5 +331,39 @@ describe("structured submitted-user evidence", () => {
     dom.window.document.querySelector("main")!.innerHTML = "You said: request";
     expect(submittedUserMessages(dom.window.document)).toEqual([]);
     dom.window.close();
+  });
+});
+
+describe("send evidence when the page is not ready or the click fails", () => {
+  it("refuses a disabled Send before clicking and says why nothing was sent", () => {
+    const f = browser();
+    (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
+    const r = reviewSend(options(f));
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(JSON.stringify(r)).toContain("nothing was filled or clicked");
+    expect(f.state.clicks).toBe(0);
+    expect(f.calls.some((a) => a[0] === "fill")).toBe(false);
+  });
+
+  it("reports a failed click as unconfirmed with the draft evidence, and never clicks twice", () => {
+    const f = browser(); f.state.afterClickError = "browser_error"; f.state.suppressSubmit = true;
+    const r = reviewSend(options(f));
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "browser_error" });
+    expect(r.evidence).toMatchObject({ clickError: "browser_error", draftIntact: true });
+    expect(JSON.stringify(r)).toContain("not proof");
+    expect(f.state.clicks).toBe(1);
+  });
+
+  it("accepts the exact earlier request file to prove a legacy baseline, and still refuses a wrong one", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: "first request" })).toMatchObject({ ok: true });
+    // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
+    const path = sendStatePaths(stateDir, "p").record;
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    f.state.messages = ["first\nrequest"];
+    expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
+    expect(reviewSend({ ...options(f), message: "second request", priorMessage: "first request" })).toMatchObject({ ok: true });
   });
 });

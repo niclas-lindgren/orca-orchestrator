@@ -43,6 +43,10 @@ Reconciliation is read-only: it compares the durable intent with the exact page,
 
 Re-invoking `review-send` with the **same** request and intact intent performs reconciliation only, never another Send click; on confirmation it can finalize that send receipt. This can finalize an interrupted request before an authorized later dispute is sent. Different requests are blocked while the prior send is ambiguous; previously submitted message hashes cannot be replayed as new requests on that page. Sequential disputes still require the existing review-slot, authorization and complete-exchange rules. An unrelated composer draft is preserved rather than overwritten.
 
+If `review-send` returns `SEND_DISABLED`, the page cannot submit (ChatGPT often shows this while its project view fails to load): nothing was filled or clicked, so wait for the page to load, then retry. `COMPOSER_MISSING` now carries `pageState.loadErrors` for the same reason.
+
+A page whose stored intent was written by an older build can refuse sequencing with `SEND_PRIOR_INTENT_LEGACY` (ChatGPT re-renders whitespace, so the exact hash no longer matches). Pass the exact earlier request file with `--prior-message-file FILE` to prove the baseline; do not edit the intent record.
+
 A crash may leave a `.lock` file. Locks do not expire on timeout, and even successful read-only reconciliation does not clear them. Report `SEND_LOCKED` and its exact path. Only an operator who has independently established the sender is stopped and reconciled its intent may arrange lock recovery; this protocol provides no automatic lock deletion or lifecycle stop/retry authority.
 
 ## Browser-host loss and review acceptance

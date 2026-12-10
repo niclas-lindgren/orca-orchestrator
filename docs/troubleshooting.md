@@ -38,6 +38,13 @@ driver as a workaround. A hand-started server has no updater (`installMode: unsu
 does not come back after a reboot, and was not enough to restore the desktop-hosted browser. The
 supported path is the desktop's **Update Orca** action above.
 
+## "Could not load project chats" / Send is disabled
+
+ChatGPT's project view can load while its chat list fails (`Could not load project chats`, a `Retry` button) and
+leave Send disabled. Nothing can be sent then. The guard reports `SEND_DISABLED` (nothing was filled or clicked) or
+`COMPOSER_MISSING` with `pageState.loadErrors`. Wait for ChatGPT (or click Retry on the page), then retry. Do not
+create a second review chat to work around it, and do not edit `review-sends/` state.
+
 ## Tab discovery on the desktop bridge
 
 The bridge scopes browser tabs to one host workspace. `orca tab list --worktree all` is refused with

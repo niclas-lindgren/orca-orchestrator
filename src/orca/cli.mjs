@@ -83,6 +83,7 @@ export function parseArgs(argv) {
   if (["review-send", "review-reconcile", "review-read", "review-wait", "review-delete"].includes(command)) {
     if (!flags.page) return { error: `${command} requires --page` };
     if (["review-send", "review-reconcile", "review-delete"].includes(command) && !flags["message-file"]) return { error: `${command} requires --message-file` };
+    if (flags["prior-message-file"] && command !== "review-send") return { error: "--prior-message-file is only supported by review-send" };
     if (flags["project-id"] && command !== "review-delete") {
       return { error: "--project-id is only supported by review-delete" };
     }
@@ -91,6 +92,7 @@ export function parseArgs(argv) {
       pageId: flags.page,
       messageFile: flags["message-file"],
       ...(flags.workspace ? { workspace: flags.workspace } : {}),
+      ...(command === "review-send" && flags["prior-message-file"] ? { priorMessageFile: flags["prior-message-file"] } : {}),
       ...(command === "review-delete" && flags["project-id"] ? { projectId: flags["project-id"] } : {}),
     };
   }
@@ -359,6 +361,14 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     const base = { repoRoot, exec, ...(parsed.workspace ? { workspace: parsed.workspace } : {}) };
     // Only the commands that use the message file read it; a stray --message-file elsewhere is ignored.
     let messageText;
+    let priorMessageText;
+    if (command === "review-send" && parsed.priorMessageFile) {
+      try {
+        priorMessageText = readFileSync(parsed.priorMessageFile, "utf8");
+      } catch (error) {
+        return { code: 1, result: { ok: false, code: "PRIOR_MESSAGE_FILE_UNREADABLE", detail: String(error.message ?? error).slice(0, 300) } };
+      }
+    }
     if (["review-send", "review-reconcile", "review-delete"].includes(command)) {
       try {
         messageText = readFileSync(parsed.messageFile, "utf8");
@@ -370,7 +380,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       : command === "review-check" ? reviewCheck(base)
       : command === "review-diagnostics" ? reviewDiagnostics({ ...base, pageId: parsed.pageId })
       : command === "review-reconcile" ? reviewReconcile({ ...base, pageId: parsed.pageId, message: messageText.trim() })
-      : command === "review-send" ? reviewSend({ ...base, pageId: parsed.pageId, message: messageText.trim() })
+      : command === "review-send" ? reviewSend({ ...base, pageId: parsed.pageId, message: messageText.trim(), ...(priorMessageText !== undefined ? { priorMessage: priorMessageText.trim() } : {}) })
       : command === "review-delete" ? reviewDelete({ ...base, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
       : command === "review-read" ? reviewRead({ ...base, pageId: parsed.pageId })
       : reviewWait({ ...base, pageId: parsed.pageId });

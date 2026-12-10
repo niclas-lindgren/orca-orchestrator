@@ -172,6 +172,26 @@ export function composerDraftText(element) {
     .join("\n");
 }
 
+// Read-only page health: a disabled Send means nothing can be sent, and ChatGPT's project page can load without
+// its chat list ("Could not load project chats"), which explains a missing composer.
+const PAGE_STATE_JS = `(() => {
+  const main = document.querySelector('main')?.innerText || '';
+  const send = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || ''));
+  return JSON.stringify({
+    sendDisabled: send ? Boolean(send.disabled) : null,
+    loadErrors: [/could(?:n't| not) load (?:project )?chats/i, /can.t load projects/i].some((re) => re.test(main)) ? ['project-load-failed'] : [],
+  });
+})()`;
+
+function pageState(exec, cwd, pageId, url) {
+  const r = evaluate(exec, cwd, pageId, PAGE_STATE_JS, url);
+  if (!r.ok) return null;
+  try {
+    const parsed = JSON.parse(r.text);
+    return { sendDisabled: typeof parsed?.sendDisabled === "boolean" ? parsed.sendDisabled : null, loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [] };
+  } catch { return null; }
+}
+
 const DRAFT_JS = `(() => { const e = document.querySelector('#prompt-textarea, textarea, [contenteditable=true]'); return (${composerDraftText.toString()})(e); })()`;
 export const FIRST_MESSAGE_JS =
   "(() => { const user = document.querySelector('main [data-message-author-role=\"user\"], main [data-user-message-bubble=\"true\"]'); const message = user?.querySelector('.whitespace-pre-wrap') || user; if (message) return JSON.stringify({ text: message.innerText || '', fallback: false }); const m = document.querySelector('main')?.innerText || ''; const i = m.indexOf('You said:'); if (i < 0) return JSON.stringify({ text: '', fallback: true }); const j = m.indexOf('ChatGPT said:', i); return JSON.stringify({ text: m.slice(i + 9, j < 0 ? undefined : j), fallback: true }); })()";
@@ -216,8 +236,10 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
     if (findRef(snap.refs, "textbox", composerNames())) return { ok: true, pageId, url: focused.url };
     if (i < attempts - 1) sleep(intervalMs);
   }
+  const state = pageState(exec, repoRoot, pageId, focused.url);
   orca(exec, repoRoot, ["tab", "close", "--page", pageId]);
-  return refuse("COMPOSER_MISSING", snap?.origin);
+  const loaded = state?.loadErrors?.length ? ` the page reports ${state.loadErrors.join(", ")} (ChatGPT's project view did not finish loading)` : "";
+  return { ...refuse("COMPOSER_MISSING", `${snap?.origin ?? focused.url}: no composer appeared before the timeout.${loaded} Nothing was sent.`), ...(state ? { pageState: state } : {}) };
 }
 
 /**
@@ -267,6 +289,9 @@ function submittedMessages(exec, cwd, pageId, url) {
 // the visible message to this exact request text and nothing else.
 const squash = (text) => String(text).replace(/\s+/g, "");
 export const looseMessageHash = (text) => messageHash(squash(text));
+/** A legacy intent has no loose hash; an operator-supplied exact prior request proves it without weakening the check. */
+const priorLooseHash = (intent, priorMessage) =>
+  intent?.looseHash ?? (priorMessage && messageHash(normDraft(priorMessage)) === intent?.messageHash ? looseMessageHash(priorMessage) : undefined);
 const sameMessage = (displayed, exactHash, looseHash) =>
   messageHash(normDraft(displayed ?? "")) === exactHash || (Boolean(looseHash) && looseMessageHash(displayed ?? "") === looseHash);
 
@@ -302,7 +327,7 @@ export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message,
 }
 
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000 }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
@@ -327,13 +352,23 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
     if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
         baseline.messages.length !== previous.beforeCount + 1 ||
-        !sameMessage(baseline.messages.at(-1), previous.messageHash, previous.looseHash))) {
+        !sameMessage(baseline.messages.at(-1), previous.messageHash, priorLooseHash(previous, priorMessage)))) {
+      if (previous && previous.looseHash === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
+          baseline.messages.length === previous.beforeCount + 1 && messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash &&
+          priorLooseHash(previous, priorMessage) === undefined) {
+        return refuse("SEND_PRIOR_INTENT_LEGACY", "The previous request's stored intent predates whitespace-insensitive evidence, so its delivered message cannot be matched exactly (ChatGPT re-renders whitespace). Pass --prior-message-file with the exact earlier request file to prove the baseline, or start a fresh chat. Nothing was sent.");
+      }
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
     }
     const before = snapshot(exec, repoRoot, pageId);
     if (!before.ok) return before;
     const composer = findRef(before.refs, "textbox", composerNames());
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
+    // A disabled Send cannot submit anything: refuse before filling or clicking, with the page-state evidence.
+    const page = pageState(exec, repoRoot, pageId, focused.url);
+    if (page?.sendDisabled === true) {
+      return { ...refuse("SEND_DISABLED", `Send is disabled on this page${page.loadErrors.length ? ` (${page.loadErrors.join(", ")})` : ""}; nothing was filled or clicked, so nothing was sent. Wait for ChatGPT to finish loading (or click Retry) and retry.`), pageState: page };
+    }
     const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!existingDraft.ok) return existingDraft;
     if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) return refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it.");
@@ -355,7 +390,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // Failure/crash from this point is ambiguous even if the browser reports an error.
     writeSendIntent(paths, intent);
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
-    if (clicked.error) return { ...refuse("SEND_UNCONFIRMED", "Send may have been delivered. Restore the browser host if needed and run review-reconcile with the same page/message file; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId };
+    if (clicked.error) return unresolvedClick(exec, repoRoot, pageId, message, intent, focused.url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths);
     // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
     // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
     let sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
@@ -376,6 +411,35 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
       try { release(); } catch { return refuse("SEND_LOCK_RELEASE_FAILED", "Send lock could not be released. Preserve state and reconcile; do not remove it on timeout alone."); }
     }
   }
+}
+
+/**
+ * A click that reported an error may still have delivered the message. Re-read (never click again) for a bounded
+ * time; only an unconfirmed result is returned, with the evidence that made it ambiguous.
+ */
+function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths) {
+  let sent = reconcileIntent(exec, cwd, pageId, message, intent);
+  for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code); i += 1) {
+    sleep(confirmIntervalMs);
+    sent = reconcileIntent(exec, cwd, pageId, message, intent);
+  }
+  if (sent.ok) {
+    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
+    return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
+  }
+  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  const state = pageState(exec, cwd, pageId, url);
+  const evidence = {
+    clickError: clicked.code ?? "CLICK_FAILED",
+    draftIntact: draft.ok ? Boolean(normDraft(draft.text)) : null,
+    ...(state ? { sendDisabled: state.sendDisabled, loadErrors: state.loadErrors } : {}),
+  };
+  return {
+    ...refuse("SEND_UNCONFIRMED", `Send was clicked but the browser reported ${evidence.clickError}, and the submission could not be confirmed.${evidence.draftIntact ? " The composer still holds the text, which suggests it was not submitted, but that is not proof." : ""} Restore the browser if needed and run review-reconcile with the same page/message file; do not resend.`),
+    causeCode: clicked.code ?? "CLICK_FAILED",
+    pageId,
+    evidence,
+  };
 }
 
 /** Read-only browser identity. On a desktop-bridged host identity and profiles are the desktop's settings. */

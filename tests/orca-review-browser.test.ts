@@ -43,6 +43,8 @@ type State = {
   inflateBlankLines?: boolean;
   workerScoped?: boolean;
   bridgeScoped?: boolean;
+  projectLoadFailed?: boolean;
+  sendDisabled?: boolean;
   messages?: string[];
 };
 
@@ -71,6 +73,8 @@ function fakeOrca(over: Partial<State> = {}) {
     calls.push(a.join(" "));
     const [cmd, sub] = a;
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
+    if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled"))
+      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? false, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
     if (["fill", "click", "snapshot", "eval"].includes(cmd)) {
@@ -559,5 +563,22 @@ describe("orca review browser", () => {
     expect(
       main(["review-open"], { repoRoot: ".", exec: f.exec }),
     ).toMatchObject({ code: 0, result: { ok: true } });
+  });
+});
+
+describe("page-state evidence before sending", () => {
+  it("names the page's load error when no composer appears", () => {
+    const f = fakeOrca({ projectLoadFailed: true, composer: "Composer unavailable" });
+    const r = reviewOpen({ repoRoot: ".", exec: f.exec, sleep: () => {}, attempts: 1 });
+    expect(r).toMatchObject({ ok: false, code: "COMPOSER_MISSING", pageState: { loadErrors: ["project-load-failed"] } });
+    expect(JSON.stringify(r)).toContain("Nothing was sent");
+    expect(f.calls.some((c) => c.startsWith("tab close"))).toBe(true);
+  });
+
+  it("refuses a disabled Send before filling anything", () => {
+    const f = fakeOrca({ sendDisabled: true });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(f.calls.some((c) => c.startsWith("fill") || c.startsWith("click"))).toBe(false);
   });
 });
