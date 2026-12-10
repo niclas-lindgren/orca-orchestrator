@@ -28,6 +28,8 @@ concept of, and it **calls** Orca instead of re-implementing it.
 | Repair caps and the repair ledger | us | Review findings and their attempts are review-pipeline state. |
 | Fresh review chat identity and exact-head verification | us | Which ChatGPT chat belongs to which head. `orca tab list --worktree all` discovers review tabs across coordinator and worker worktrees (a desktop-bridged runtime refuses `all`, so the adapter falls back to the current workspace); actions stay pinned to an exact page id. |
 | Scheduling and pause | us | The dispatcher is single-shot, operator-enabled and pausable; it holds no timer. |
+Before adding or removing a guard, read [native alternatives considered](docs/native-alternatives.md): it records what Orca already provides, the evidence, and native capabilities not yet used.
+
 The adapter launches the package's bundled guard CLI, so consumer repositories need neither an
 `orca-orchestrator` npm dependency nor `auto`/`orca` package scripts.
 

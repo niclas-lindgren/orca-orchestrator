@@ -6,6 +6,7 @@
 
 - Fix browser review on a headless Linux host whose browser is hosted by a connected desktop (Orca 1.4.302 bridge). That runtime refuses `orca tab list --worktree all` with `desktop_browser_bridge_out_of_scope`, so every send/read/wait/delete and `review-diagnostics` failed with `TAB_LIST_FAILED` although the browser worked. The adapter still tries `all` first and, only on that refusal, lists `--worktree current`; any other failure stays fail-closed. A page owned by another worktree then reports `PAGE_NOT_FOUND` with a hint to run from its workspace (a coordinator cannot discover a worker's tab through the bridge). `review-diagnostics` reports `tabListScope`.
 - Add `docs/troubleshooting.md`: after an Orca upgrade the desktop does not update a headless server by itself; update it from the desktop (Settings → Remote Orca Servers → the server's “…” → Update Orca, using Update anyway if it cannot tell whether chats are active). Documents the symptoms, verification commands and why not to hand-start a server. Skill and README text note the bridge scope.
+- Add `docs/native-alternatives.md`, the audit of this package against native Orca (verified `orca worktree rm` behavior, features kept and why, and native capabilities not yet used), and a `AGENTS.md` native-first rule requiring that check before any add, change or removal.
 
 ## 0.5.20 - 2026-12-09
 
