@@ -441,6 +441,27 @@ export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message,
   } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
 }
 
+/**
+ * Some ChatGPT builds do not register a programmatic fill for a long request, leaving Send disabled although the text
+ * is visible. Real key events do register it. `clear` and `inserttext` act on the active page and accept no guard, so
+ * this runs only when the pinned page is the active one (never switching the user's tab), verifies the composer at
+ * each step, and otherwise reports that it could not retype.
+ */
+function retypeRequest(exec, cwd, pageId, url, composer, message) {
+  try {
+  const active = orca(exec, cwd, ["tab", "current"]);
+  if (active.error || active.value?.browserPageId !== pageId || active.value?.url !== url) return false;
+  const cleared = orca(exec, cwd, ["clear", "--element", composer]);
+  if (cleared.error) return false;
+  const empty = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  if (!empty.ok || normDraft(empty.text)) return false;
+  const typed = orca(exec, cwd, ["inserttext", "--text", message]);
+  if (typed.error) return false;
+  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  return draft.ok && normDraft(draft.text) === normDraft(message);
+  } catch { return false; }
+}
+
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
 export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
@@ -494,16 +515,23 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
     const after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
-    const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    let send = findRef(after.refs, "button", ["Send", "Send prompt"]);
     if (!send) return refuse("SEND_MISSING", after.origin);
-    // The draft is filled, so Send should now be enabled; a still-disabled Send cannot submit (checked with the
-    // filled draft in place, before the intent is persisted or anything is clicked).
-    const ready = pageState(exec, repoRoot, pageId, focused.url);
+    // The draft is filled, so Send should now be enabled. It is only trusted with the draft in place, before the
+    // intent is persisted or anything is clicked.
+    let ready = pageState(exec, repoRoot, pageId, focused.url);
+    if (ready?.sendDisabled === true && !ready.composerHasLink && retypeRequest(exec, repoRoot, pageId, focused.url, composer, message)) {
+      // The programmatic fill did not register with the app; typed input did. Nothing has been sent yet.
+      const retyped = pageState(exec, repoRoot, pageId, focused.url);
+      const again = retyped && retyped.sendDisabled !== true ? snapshot(exec, repoRoot, pageId) : null;
+      const sendAgain = again?.ok ? findRef(again.refs, "button", ["Send", "Send prompt"]) : null;
+      if (sendAgain) { send = sendAgain; ready = retyped; }
+    }
     if (ready?.sendDisabled === true && ready.composerHasLink) {
       return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
     }
     if (ready?.sendDisabled === true) {
-      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request filled${ready.loadErrors.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. The ChatGPT client is not accepting input: check its own banner and the account, then retry.`), pageState: ready };
+      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request in place${ready.loadErrors.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
     }
     const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
     if (!currentEntries.ok) return currentEntries;

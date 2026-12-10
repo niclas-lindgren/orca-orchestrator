@@ -47,10 +47,13 @@ type State = {
   bridgeScoped?: boolean;
   projectLoadFailed?: boolean;
   composerHasLink?: boolean;
+  disabledUntilTyped?: boolean;
+  activePage?: string;
   sendDisabled?: boolean;
   disabledUntilDraft?: boolean;
   messages?: string[];
   messageIds?: string[];
+  typed?: boolean;
 };
 
 function fakeOrca(over: Partial<State> = {}) {
@@ -78,8 +81,14 @@ function fakeOrca(over: Partial<State> = {}) {
     calls.push(a.join(" "));
     const [cmd, sub] = a;
     if (cmd === "tab" && sub === "create") return ok({ browserPageId: PAGE });
-    if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled"))
-      return ok({ result: JSON.stringify({ sendDisabled: state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false), composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
+    if (cmd === "tab" && sub === "current") return ok({ browserPageId: state.activePage ?? PAGE, url: state.url });
+    if (cmd === "clear") { state.draft = ""; return ok({ cleared: 1 }); }
+    if (cmd === "inserttext") { state.draft = a[a.indexOf("--text") + 1]; state.typed = true; return ok({}); }
+    if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled")) {
+      const typedOnly = state.disabledUntilTyped === true && state.typed !== true;
+      const base = state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false);
+      return ok({ result: JSON.stringify({ sendDisabled: Boolean(base) || typedOnly, composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
+    }
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
     if (cmd === "tab" && sub === "close") return ok({ closed: 1 });
     if (["fill", "click", "snapshot", "eval"].includes(cmd)) {
@@ -658,5 +667,23 @@ describe("opt-in review chat outside the project (review.allowOutsideProject)", 
 
   it("rejects a non-boolean config value", () => {
     expect(() => normalizeConfig({ repo: "o/r", stateDir: ".s", review: { projectId: "g-p-1", projectName: "P", allowOutsideProject: "yes" } }, { repoRoot: "." })).toThrow(/allowOutsideProject/);
+  });
+});
+
+describe("typed-input fallback for a fill the app did not register", () => {
+  it("retypes into the active pinned page when Send stays disabled, then sends once", () => {
+    const f = fakeOrca({ disabledUntilTyped: true });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(f.calls.filter((c) => c.startsWith("click")).length).toBe(1);
+    expect(f.calls).toContain(`clear --element e1`);
+    expect(f.calls.some((c) => c.startsWith("inserttext --text m"))).toBe(true);
+  });
+
+  it("does not retype when the pinned page is not the active tab, and refuses instead", () => {
+    const f = fakeOrca({ disabledUntilTyped: true, activePage: "other" });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
+    expect(f.calls.some((c) => c.startsWith("clear") || c.startsWith("inserttext"))).toBe(false);
   });
 });

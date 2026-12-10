@@ -348,7 +348,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
     const r = reviewSend(options(f));
     expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
-    expect(JSON.stringify(r)).toContain("still disabled with the request filled");
+    expect(JSON.stringify(r)).toContain("still disabled with the request in place");
     expect(f.state.clicks).toBe(0);
     // The draft is filled first, because filling is what normally enables Send.
     expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
