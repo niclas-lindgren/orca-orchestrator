@@ -432,6 +432,9 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   }
   // An ambiguous first send whose click errored stays unattributed: an existing conversation that happens to hold the
   // same request is not evidence that this attempt created it.
+  if (intent.state === "sent" && typeof intent.sentLastId !== "string") {
+    return refuse("SEND_UNATTRIBUTED", "This page recorded a confirmed send before prompt identities were stored, so no conversation can be attributed to it with evidence; record the chat that was actually sent.");
+  }
   if (intent.beforeCount === 0 && intent.click !== "ok") {
     return refuse("SEND_UNATTRIBUTED", `A first request is only attributed when its Send click is known to have succeeded (recorded: ${intent.click ?? "none"}); inspect the page and record a new chat if you sent it yourself. Do not resend.`);
   }
@@ -545,6 +548,12 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const baseline = { ok: true, messages: baselineRead.entries.map((e) => e.text) };
     const baselineLastId = baselineRead.entries.at(-1)?.id ?? null;
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
+    if (previous && typeof previous.sentLastId !== "string") {
+      return refuse("SEND_UNATTRIBUTED", "The previous confirmed send on this page recorded no prompt identity, so a follow-up here cannot be attributed; start a new review chat.");
+    }
+    if (previous && baselineRead.entries.at(-1)?.id && previous.sentLastId !== baselineRead.entries.at(-1)?.id) {
+      return refuse("SEND_BASELINE_CHANGED", "The conversation's newest prompt is not the one this page recorded; inspect it before continuing.");
+    }
     if (previous && (previous.pageId !== pageId || !sameConversation(previous.sentUrl, focused.url, previous.outsideProject === true) ||
         !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHash(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
       const lastText = baselineRead.entries.at(-1)?.text ?? "";
@@ -773,8 +782,10 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, st
   if (intent.beforeLastId && last.id && last.id === intent.beforeLastId) {
     return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not show a prompt submitted after the recorded baseline; its reply cannot be attributed to this request.");
   }
-  const promptId = typeof intent.sentLastId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(intent.sentLastId) ? intent.sentLastId : null;
-  const reply = evaluate(exec, repoRoot, pageId, promptId ? REPLY_JS_FOR(promptId) : REPLY_JS, found.tab.url);
+  if (typeof intent.sentLastId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(intent.sentLastId)) {
+    return refuse("READ_NOT_BOUND", "This page has no confirmed prompt identity recorded, so a reply cannot be attributed to its request.");
+  }
+  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS_FOR(intent.sentLastId), found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
   try { parsed = JSON.parse(reply.text); } catch { return refuse("EVAL_FAILED", "Unreadable page text"); }

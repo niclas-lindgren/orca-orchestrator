@@ -37,6 +37,7 @@ const boundRead = (f: ReturnType<typeof fakeOrca>, over: Record<string, unknown>
   writeSendIntent(sendStatePaths(dir, (over.pageId as string) ?? PAGE), {
     version: 1, pageId: (over.pageId as string) ?? PAGE, url, sentUrl: url,
     outsideProject: !url.includes("/g/"), beforeCount: 0, messageHash: digest,
+    sentLastId: f.state.messageIds?.[0] ?? `id-0-${submitted.length}`,
     history: [], state: "sent", createdAt: new Date().toISOString(),
   });
   return reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE, ...over, stateDir: dir } as never);
@@ -171,9 +172,9 @@ function fakeOrca(over: Partial<State> = {}) {
       // A scoped reply expression asks for one turn by prompt id; the fake has no DOM, so it reports it missing
       // unless the test supplies the reply for that exact id.
       if (expr.includes("data-accepted-prompt-id=")) {
-        return state.scopedReply === undefined
-          ? ok({ result: JSON.stringify({ missing: true }) })
-          : ok({ result: JSON.stringify({ reply: state.scopedReply, blocked: false }) });
+        if (state.scopedReply === "missing") return ok({ result: JSON.stringify({ missing: true }) });
+        const reply = state.scopedReply ?? (state.replies.length > 1 ? state.replies.shift() : state.replies[0]);
+        return ok({ result: JSON.stringify({ reply, blocked: state.blocked }) });
       }
       return ok({
         result: expr.includes("ChatGPT said")
@@ -598,7 +599,8 @@ describe("orca review browser", () => {
     readDirs.push(waitDir);
     writeSendIntent(sendStatePaths(waitDir, PAGE), {
       version: 1, pageId: PAGE, url: CHAT, sentUrl: CHAT, outsideProject: false, beforeCount: 0,
-      messageHash: messageHash(f.state.messages.at(-1) ?? ""), history: [], state: "sent", createdAt: new Date().toISOString(),
+      messageHash: messageHash(f.state.messages.at(-1) ?? ""), sentLastId: `id-0-${(f.state.messages.at(-1) ?? "").length}`,
+      history: [], state: "sent", createdAt: new Date().toISOString(),
     });
     expect(reviewWait({ ...opts, exec: f.exec, stateDir: waitDir })).toMatchObject({
       ok: true,
@@ -781,7 +783,7 @@ describe("typed fill through the page expression", () => {
 
 describe("reply attribution", () => {
   it("reads the reply from the turn carrying the recorded prompt id, and refuses when that turn is absent", () => {
-    const f = fakeOrca({ url: CHAT, replies: ["Review text"], messageIds: ["p-1"] });
+    const f = fakeOrca({ url: CHAT, replies: ["Review text"], messageIds: ["p-1"], scopedReply: "missing" });
     f.state.messages = ["the request"];
     const dir = mkdtempSync(join(tmpdir(), "reply-attr-"));
     readDirs.push(dir);
