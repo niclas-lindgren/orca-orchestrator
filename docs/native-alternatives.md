@@ -32,7 +32,9 @@ Orca covers the safeguard it provides.
    `in-review` with `--pr`; after a confirmed `merge` it is marked `completed`
    (`orca worktree set --workspace-status/--pr`). Best-effort evidence for humans: failures are reported as
    `workspaceMark` and never change a verdict, and `--comment` is never set because it replaces a person's
-   note. A custom board without these ids reports `updated: false`.
+   note. The lease is re-checked after worktree discovery and immediately before the write, but Orca has no
+   conditional workspace update, so the board is an advisory, eventually consistent projection, never a fenced
+   record. A custom board without these ids reports `updated: false`.
 3. **Native workspace summary.** `resume-report` adds `nativeWorkspace` from `orca worktree ps --json`:
    board status, linked PR, live/unverifiable terminal counts and open agents (type, state, session id).
    Prompts, tool input and messages are never copied. It is informational: it adds nothing to `errors`,
