@@ -45,6 +45,18 @@ leave Send disabled. Nothing can be sent then. The guard reports `SEND_DISABLED`
 `COMPOSER_MISSING` with `pageState.loadErrors`. Wait for ChatGPT (or click Retry on the page), then retry. Do not
 create a second review chat to work around it, and do not edit `review-sends/` state.
 
+## "Could not send this ChatGPT message" / "Couldn't check project permissions"
+
+Observed on a desktop-bridged host with Orca 1.4.302: the review conversation renders, Send is enabled, but clicking
+Send shows **Could not send this ChatGPT message** with **Couldn't check project permissions. Retry to attach files**.
+Nothing is delivered, and ChatGPT's own Retry did not clear it; new tabs from the project URL also landed on
+`chatgpt.com/`.
+
+`review-send` correctly returns `SEND_UNCONFIRMED` (a clicked Send can always be ambiguous) and does not resend. This
+is a ChatGPT/project-side failure, not the adapter. Wait for the project to work again, then reconcile the same page
+and message file; only an operator may decide to send again, and from the same page, after the page visibly shows
+the earlier attempt failed.
+
 ## Tab discovery on the desktop bridge
 
 The bridge scopes browser tabs to one host workspace. `orca tab list --worktree all` is refused with
