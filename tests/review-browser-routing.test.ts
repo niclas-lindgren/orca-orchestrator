@@ -68,7 +68,9 @@ function browser() {
         return ok({ result: JSON.stringify(state.messages) });
       }
       if (js.includes("sendDisabled")) return ok({ result: JSON.stringify({
+        sendPresent: state.sendAbsent !== true,
         sendDisabled: state.sendDisabled ?? false,
+        composerHasLink: /https?:\/\//.test(state.draft || ""),
         loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [],
       }) });
       if (js.includes("navigator.userAgent")) return ok({ result: JSON.stringify({ userAgent: "Macintosh Electron/45 Chromium/156", platform: "MacIntel", url: state.url }) });
@@ -113,10 +115,12 @@ describe("durable review submission", () => {
     const record = readFileSync(sendStatePaths(stateDir, "p").record, "utf8");
     f.state.afterClickError = "";
     const before = f.calls.length;
-    expect(reviewReconcile(options(f))).toMatchObject({ ok: true, reconciled: true });
+    // The failed click is recorded, so no later reconciliation can attribute an existing conversation to it.
+    expect(reviewReconcile(options(f))).toMatchObject({ ok: false, code: "SEND_UNATTRIBUTED" });
     expect(readFileSync(sendStatePaths(stateDir, "p").record, "utf8")).toBe(record);
     expect(f.calls.slice(before).every((a) => a[0] === "tab" || a[0] === "eval")).toBe(true);
-    expect(reviewSend(options(f))).toMatchObject({ ok: true, reconciled: true });
+    // Re-sending the same request only reconciles, and it stays unattributed; no second click.
+    expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "SEND_UNATTRIBUTED" });
     expect(f.state.clicks).toBe(1);
   });
 
@@ -192,7 +196,8 @@ describe("URL affinity and remote-host handling", () => {
 
   it("reports a disconnected browser host without opening another page", () => {
     const f = browser(); f.state.lostHost = true; f.state.url = CHAT;
-    expect(reviewRead(options(f))).toMatchObject({ ok: false, code: "BROWSER_HOST_UNAVAILABLE" });
+    // A read is bound to a recorded send, so establish one first, then lose the host.
+    expect(reviewRead(options(f))).toMatchObject({ ok: false, code: "READ_NOT_BOUND" });
     expect(reviewSend(options(f))).toMatchObject({ ok: false, code: "BROWSER_HOST_UNAVAILABLE" });
     expect(f.state.clicks).toBe(0);
     expect(f.calls.some((a) => a[0] === "tab" && a[1] !== "list")).toBe(false);
@@ -349,7 +354,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     (f.state as unknown as { sendDisabled: boolean }).sendDisabled = true;
     const r = reviewSend(options(f));
     expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
-    expect(JSON.stringify(r)).toContain("still disabled with the request in place");
+    expect(JSON.stringify(r)).toContain("nothing was clicked, so nothing was sent");
     expect(f.state.clicks).toBe(0);
     // The draft is filled first, because filling is what normally enables Send.
     expect(f.calls.some((a) => a[0] === "fill")).toBe(true);
@@ -495,4 +500,21 @@ describe("placeholder conversation ids", () => {
     f.state.messages = ["something else"];
     expect(reviewReconcile({ ...options(f), stateDir: dir })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
   });
+});
+
+describe("read binding and readiness (review of 457bb6c)", () => {
+  it("refuses a reply from a different permitted conversation than the recorded send", () => {
+    const f = browser();
+    const dir = join(stateDir, "bind");
+    expect(reviewSend({ ...options(f), stateDir: dir })).toMatchObject({ ok: true, submission: "confirmed" });
+    // The page is navigated to another conversation of the same project: the reply there is not this review.
+    f.state.url = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655-campsty/c/other-chat-9999";
+    expect(reviewRead({ repoRoot: "/repo", pageId: "p", exec: f.exec, stateDir: dir })).toMatchObject({ ok: false, code: "READ_WRONG_CONVERSATION" });
+  });
+
+  it("refuses to read when no confirmed send is recorded", () => {
+    const f = browser();
+    expect(reviewRead({ repoRoot: "/repo", pageId: "p", exec: f.exec, stateDir: join(stateDir, "none") })).toMatchObject({ ok: false, code: "READ_NOT_BOUND" });
+  });
+
 });

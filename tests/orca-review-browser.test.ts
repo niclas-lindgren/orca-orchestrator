@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { normalizeConfig } from "../src/config.mjs";
 import { useFixtureConfig } from "./fixtures/config.mjs";
-import { sendStatePaths } from "../src/orca/review-send-state.mjs";
+import { sendStatePaths, writeSendIntent } from "../src/orca/review-send-state.mjs";
 import {
   composerDraftText,
   PAGE_STATE_JS,
@@ -21,6 +21,22 @@ import {
   reviewSend as sendReview,
   reviewWait,
 } from "../src/orca/review-browser.mjs";
+
+
+// A read is bound to a recorded send: seed one for the conversation the fake reports.
+const readDirs: string[] = [];
+afterEach(() => { while (readDirs.length) rmSync(readDirs.pop()!, { recursive: true, force: true }); });
+const boundRead = (f: ReturnType<typeof fakeOrca>, over: Record<string, unknown> = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "read-state-"));
+  readDirs.push(dir);
+  const url = String(over.expectUrl ?? f.state.url);
+  writeSendIntent(sendStatePaths(dir, (over.pageId as string) ?? PAGE), {
+    version: 1, pageId: (over.pageId as string) ?? PAGE, url, sentUrl: url,
+    outsideProject: !url.includes("/g/"), beforeCount: 1, messageHash: "a".repeat(64), looseHash: "b".repeat(64),
+    history: [], state: "sent", createdAt: new Date().toISOString(),
+  });
+  return reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE, ...over, stateDir: dir } as never);
+};
 
 let stateRoot: string;
 let worlds: Map<unknown, string>;
@@ -49,6 +65,7 @@ type State = {
   bridgeScoped?: boolean;
   projectLoadFailed?: boolean;
   composerHasLink?: boolean;
+  unknownSendState?: boolean;
   composerOffscreen?: boolean;
   typedViaPage?: boolean;
   scrolled?: boolean;
@@ -87,6 +104,7 @@ function fakeOrca(over: Partial<State> = {}) {
     if (cmd === "eval" && a[a.indexOf("--expression") + 1]?.includes("sendDisabled")) {
       const base = state.sendDisabled ?? (state.disabledUntilDraft ? !state.draft : false);
       const present = !((state.composerOffscreen === true && state.scrolled !== true) || (state.fillNotRegistered === true && state.typedViaPage !== true));
+      if (state.unknownSendState === true) return ok({ result: JSON.stringify({ loadErrors: [] }) });
       return ok({ result: JSON.stringify({ sendPresent: present, sendDisabled: Boolean(base), composerHasLink: state.composerHasLink === true, loadErrors: state.projectLoadFailed ? ["project-load-failed"] : [] }) });
     }
     if (cmd === "tab" && sub === "switch") return ok({ switched: 1 });
@@ -281,7 +299,7 @@ describe("orca review browser", () => {
 
   it("reports a page outside the bridge's workspace as not found, never as another page", () => {
     const f = fakeOrca({ bridgeScoped: true, workerScoped: true });
-    const r = reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE });
+    const r = boundRead(f);
     expect(r).toMatchObject({ ok: false, code: "PAGE_NOT_FOUND" });
     expect(JSON.stringify(r)).toContain("current workspace");
     expect(f.calls.some((c) => c.startsWith("eval") || c.startsWith("click"))).toBe(false);
@@ -319,10 +337,10 @@ describe("orca review browser", () => {
     try {
       const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
       const exec = scopedExec(f, () => w.repo);
-      expect(reviewRead({ repoRoot: w.repo, exec, pageId: PAGE, workspace: w.wt })).toMatchObject({ ok: true, text: "Review text" });
+      expect(boundRead(f, { repoRoot: w.repo, exec, workspace: w.wt })).toMatchObject({ ok: true, text: "Review text" });
       expect([...f.orcaCwds]).toEqual([w.wt]);
       const g = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["x"] });
-      reviewRead({ repoRoot: w.repo, exec: scopedExec(g, () => w.repo), pageId: PAGE });
+      boundRead(g, { repoRoot: w.repo, exec: scopedExec(g, () => w.repo) });
       expect([...g.orcaCwds]).toEqual([w.repo]);
       // Send state is keyed to the main checkout, not to the browser workspace.
       const h = fakeOrca({ bridgeScoped: true });
@@ -358,7 +376,7 @@ describe("orca review browser", () => {
     try {
       const link = join(w.root, "wt-link"); symlinkSync(w.wt, link);
       const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
-      expect(reviewRead({ repoRoot: w.repo, exec: scopedExec(f, () => w.repo), pageId: PAGE, workspace: link })).toMatchObject({ ok: true });
+      expect(boundRead(f, { repoRoot: w.repo, exec: scopedExec(f, () => w.repo), workspace: link })).toMatchObject({ ok: true });
       expect([...f.orcaCwds]).toEqual([w.wt]);
     } finally { rmSync(w.root, { recursive: true, force: true }); }
   });
@@ -373,7 +391,7 @@ describe("orca review browser", () => {
 
   it("reads a worker-owned review page without selecting a coordinator tab", () => {
     const f = fakeOrca({ workerScoped: true, url: CHAT, replies: ["Review text"] });
-    expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: true, pageId: PAGE, text: "Review text" });
+    expect(boundRead(f)).toMatchObject({ ok: true, pageId: PAGE, text: "Review text" });
     expect(f.calls[0]).toBe("tab list --worktree all");
     expect(f.calls.some((c) => c.startsWith("tab switch"))).toBe(false);
   });
@@ -507,14 +525,14 @@ describe("orca review browser", () => {
       replies: ["ChatGPT said:\nLGTM\nChatGPT can make mistakes"],
     });
     expect(
-      reviewRead({ repoRoot: ".", exec: done.exec, pageId: PAGE }),
+      boundRead(done),
     ).toMatchObject({ ok: true, complete: true });
     const partial = fakeOrca({
       url: CHAT,
       replies: ["ChatGPT said:\nWorking for 3s"],
     });
     expect(
-      reviewRead({ repoRoot: ".", exec: partial.exec, pageId: PAGE }),
+      boundRead(partial),
     ).toMatchObject({ ok: true, complete: false });
   });
 
@@ -525,7 +543,7 @@ describe("orca review browser", () => {
         "ChatGPT said:\nNo blocking findings.\nChatGPT can make mistakes. Check important info.\nLatest response\n\nThinking effort\nMedium",
       ],
     });
-    const r = reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE }) as {
+    const r = boundRead(f) as {
       text: string;
     };
     expect(r).toMatchObject({ ok: true, complete: true });
@@ -536,7 +554,7 @@ describe("orca review browser", () => {
   it("review-read fails fast on a Cloudflare challenge and accepts temporary chat ids", () => {
     const f = fakeOrca({ url: CHAT, blocked: true });
     expect(
-      reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE }),
+      boundRead(f),
     ).toMatchObject({ ok: false, code: "BROWSER_CHALLENGE" });
     expect(
       isReviewProjectUrl(PROJECT.replace(/project$/, "c/local-chatgpt%3A24c7-f"), {
@@ -562,14 +580,22 @@ describe("orca review browser", () => {
       },
       now: () => t,
     };
-    expect(reviewWait({ ...opts, exec: f.exec })).toMatchObject({
+    const waiting = boundRead(f);  // seeds the recorded send this read must be bound to
+    void waiting;
+    const waitDir = mkdtempSync(join(tmpdir(), "wait-state-"));
+    readDirs.push(waitDir);
+    writeSendIntent(sendStatePaths(waitDir, PAGE), {
+      version: 1, pageId: PAGE, url: CHAT, sentUrl: CHAT, outsideProject: false, beforeCount: 1,
+      messageHash: "a".repeat(64), looseHash: "b".repeat(64), history: [], state: "sent", createdAt: new Date().toISOString(),
+    });
+    expect(reviewWait({ ...opts, exec: f.exec, stateDir: waitDir })).toMatchObject({
       ok: true,
       complete: true,
       text: full,
     });
     const never = fakeOrca({ url: CHAT, replies: [""] });
     t = 0;
-    expect(reviewWait({ ...opts, exec: never.exec })).toMatchObject({
+    expect(reviewWait({ ...opts, exec: never.exec, stateDir: waitDir })).toMatchObject({
       ok: false,
       code: "REPLY_TIMEOUT",
     });
@@ -610,9 +636,17 @@ describe("page-state evidence before sending", () => {
 
   it("names a link in the composer as the cause when Send stays disabled", () => {
     const f = fakeOrca({ sendDisabled: true, composerHasLink: true });
+    void 0;
     const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "see https://example.com/x", sleep: () => {} });
     expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED_LINK" });
     expect(r.detail).toContain("repository and number");
+    expect(f.calls.some((c) => c.startsWith("click"))).toBe(false);
+  });
+
+  it("never clicks when the Send state is present but unknown", () => {
+    const f = fakeOrca({ unknownSendState: true });
+    const r = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m", sleep: () => {} });
+    expect(r).toMatchObject({ ok: false, code: "SEND_DISABLED" });
     expect(f.calls.some((c) => c.startsWith("click"))).toBe(false);
   });
 
@@ -653,7 +687,7 @@ describe("opt-in review chat outside the project (review.allowOutsideProject)", 
   it("accepts a plain chat for read/send when enabled, and marks the receipt", () => {
     useFixtureConfig({ review: { projectId: "g-p-6a3f627992648191a41d0b2097584655", projectName: "Campsty", allowOutsideProject: true } });
     const f = fakeOrca({ url: "https://chatgpt.com/c/abc-123", sentUrl: "https://chatgpt.com/c/abc-123", replies: ["Review text"] });
-    expect(reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE })).toMatchObject({ ok: true, text: "Review text", outsideProject: true });
+    expect(boundRead(f, { expectUrl: "https://chatgpt.com/c/abc-123" })).toMatchObject({ ok: true, text: "Review text", outsideProject: true });
     const g = fakeOrca({ url: "https://chatgpt.com/", sentUrl: "https://chatgpt.com/c/def-456" });
     expect(reviewSend({ repoRoot: ".", exec: g.exec, pageId: PAGE, message: "m", sleep: () => {} })).toMatchObject({ ok: true, submission: "confirmed" });
   });

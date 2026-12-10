@@ -22,6 +22,7 @@ export const OUTSIDE_LANDING_URL = "https://chatgpt.com/";
 // recorded sentUrl can be a placeholder for the same conversation now shown with a real id. The prompt evidence is
 // still required before anything is confirmed.
 export const isPlaceholderConversation = (url) => /\/c\/local-chatgpt(%3A|:)/i.test(String(url ?? ""));
+// A recorded placeholder is the only wildcard, and it is resolved to the real conversation id as soon as one is seen.
 const sameConversation = (recorded, current, outside) =>
   recorded === current ||
   (isPlaceholderConversation(recorded) && (outside ? isOutsideChatUrl(current, { conversation: true }) : isReviewProjectUrl(current, { conversation: true })));
@@ -418,6 +419,11 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (!intent || intent.pageId !== pageId || intent.messageHash !== messageHash(normDraft(message))) {
     return refuse("SEND_INTENT_MISMATCH", "No matching durable send intent. Preserve the page and inspect it; do not resend.");
   }
+  // An ambiguous first send whose click errored stays unattributed: an existing conversation that happens to hold the
+  // same request is not evidence that this attempt created it.
+  if (intent.beforeCount === 0 && intent.click === "error") {
+    return refuse("SEND_UNATTRIBUTED", "This first request was clicked during a browser error, so no conversation can be attributed to it; inspect the page and record a new chat if you sent it yourself. Do not resend.");
+  }
   const found = focus(exec, cwd, pageId);
   if (!found.ok) return found;
   // The page must still be the same kind of conversation this intent was recorded in: a project chat stays a
@@ -503,6 +509,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous?.history?.includes(messageHash(normDraft(message)))) return refuse("SEND_ALREADY_SUBMITTED", "This message hash was already submitted on this page; no resend is authorized.");
     if (previous?.messageHash === messageHash(normDraft(message))) {
       const reconciled = reconcileIntent(exec, repoRoot, pageId, message, previous);
+      // Resolve the placeholder to the conversation id ChatGPT assigned, so the wildcard is not reused later.
       if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url });
       return reconciled;
     }
@@ -553,12 +560,17 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
     // No Send button (or a disabled one) after a fill that left the text in place means the app did not register it.
-    let typedState = pageState(exec, repoRoot, pageId, focused.url);
-    if (!typedState?.unreadable && !typedState?.composerHasLink && (typedState?.sendPresent === false || typedState?.sendDisabled === true)) {
-      if (typedFill(exec, repoRoot, pageId, focused.url, message)) {
-        typedState = pageState(exec, repoRoot, pageId, focused.url);
+    const typedState = pageState(exec, repoRoot, pageId, focused.url);
+    if (!typedState?.unreadable && !typedState?.composerHasLink && (typedState?.sendPresent !== true || typedState?.sendDisabled !== false)) {
+      // A typed fill clears the composer first, so a failed one leaves neither the request nor a usable Send.
+      if (!typedFill(exec, repoRoot, pageId, focused.url, message)) {
+        return refuse("TYPED_FILL_FAILED", "The request could not be typed into the composer and the previous contents were cleared; nothing was sent. Reconcile or retry with the same page and message file.");
       }
     }
+    // The exact draft is revalidated after every fallback, immediately before the click.
+    const finalDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
+    if (!finalDraft.ok) return finalDraft;
+    if (normDraft(finalDraft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message immediately before Send; nothing was sent.");
     let after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
     let send = findRef(after.refs, "button", ["Send", "Send prompt"]);
@@ -574,6 +586,13 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const ready = pageState(exec, repoRoot, pageId, focused.url);
     if (ready?.unreadable) {
       return { ...refuse("SEND_STATE_UNREADABLE", "The page's Send state could not be read, so nothing was clicked; the request is in the composer. Retry, or reconcile with the same page and message file; do not resend."), pageState: ready };
+    }
+    if (ready.sendDisabled === true && ready.composerHasLink) {
+      return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
+    }
+    // Readiness is proven, never assumed: a Send that is missing, disabled or unreadable is not permission to click.
+    if (ready.sendPresent !== true || ready.sendDisabled !== false) {
+      return { ...refuse("SEND_DISABLED", `Send is not usable (present: ${ready.sendPresent === true}, disabled: ${ready.sendDisabled === true}) with the request in place${ready.loadErrors?.length ? `, also reporting ${ready.loadErrors.join(", ")}` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
     }
     if (ready?.sendDisabled === true && ready.composerHasLink) {
       return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
@@ -627,10 +646,12 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
   // A failed click gives no proof that this attempt created the conversation. For a first request, a navigated
   // page showing the same text may be an older conversation in the project, so it is never confirmed here.
   if (intent.beforeCount === 0 && sent.ok) {
+    // Record the failed click so a later, unrelated reconciliation cannot attribute an older conversation to it.
+    writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" });
     return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
   }
   if (sent.ok) {
-    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
+    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url, ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
     return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
   }
   const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
@@ -691,7 +712,7 @@ export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId, worksp
 }
 
 /** One read of the latest reply. `complete` is true only when the disclaimer ends the text. */
-export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) {
+export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, stateDir }) {
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
   repoRoot = scope.cwd;
@@ -699,6 +720,19 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) 
   if (!found.ok) return found;
   const inProject = isReviewProjectUrl(found.tab.url);
   if (!inProject && !(outsideProjectAllowed() && isOutsideChatUrl(found.tab.url))) return refuse("WRONG_PROJECT", found.tab.url);
+  // The reply must come from the conversation this page recorded a confirmed send in: another permitted conversation
+  // would answer with a different verdict. Without that record there is nothing to bind the reply to.
+  let intent = null;
+  try { intent = readSendIntent(sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId)); } catch { return refuse("SEND_STATE_UNREADABLE", "The recorded send state could not be read, so this reply cannot be attributed; do not act on it."); }
+  if (!intent || intent.state !== "sent" || typeof intent.sentUrl !== "string") {
+    return refuse("READ_NOT_BOUND", "No confirmed send is recorded for this page, so the conversation cannot be identified; record the chat with the review-record guard before reading a verdict.");
+  }
+  if (!isReviewProjectUrl(intent.sentUrl, { conversation: true }) && !isOutsideChatUrl(intent.sentUrl, { conversation: true })) {
+    return refuse("READ_NOT_BOUND", "The recorded conversation is not a review conversation; refusing to read a verdict from this page.");
+  }
+  if (!sameConversation(intent.sentUrl, found.tab.url, intent.outsideProject === true)) {
+    return refuse("READ_WRONG_CONVERSATION", `This page is at ${found.tab.url}, not the recorded review conversation; a reply here is not that review.`);
+  }
   const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
@@ -715,11 +749,11 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace }) 
 }
 
 /** Poll until two consecutive complete reads match, or the timeout passes. */
-export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now, workspace }) {
+export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now, workspace, stateDir }) {
   const deadline = now() + timeoutMs;
   let previous = null;
   for (;;) {
-    const read = reviewRead({ repoRoot, exec, pageId, workspace });
+    const read = reviewRead({ repoRoot, exec, pageId, workspace, ...(stateDir ? { stateDir } : {}) });
     if (!read.ok) return read;
     if (read.complete && read.text === previous) return read;
     previous = read.complete ? read.text : null;
