@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
-import { reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedUserMessages } from "../src/orca/review-browser.mjs";
+import { reviewDiagnostics, reviewRead, reviewReconcile, reviewSend, reviewDelete, submittedPromptEntries, submittedUserMessages } from "../src/orca/review-browser.mjs";
 import { acquireSendLock, messageHash as messageHashFor, sendStatePaths } from "../src/orca/review-send-state.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 
@@ -434,6 +434,21 @@ describe("submission identity is not weakened (PR #38 review 3)", () => {
     expect(r.observedUrl).toBe(CHAT);
     expect(f.state.clicks).toBe(1);
     expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+  });
+});
+
+describe("prompt entries carry a stable id", () => {
+  it("finds the id on the prompt container or an enclosing turn, for both layouts", () => {
+    // Current layout: the prompt container carries the id; an enclosing turn id is used if it does not.
+    const turn = new JSDOM('<main><div data-accepted-prompt-id="msg-2"><div class="whitespace-pre-wrap">two</div></div><div data-turn-key="t1" data-message-id="msg-1"><div data-accepted-prompt-id=""><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(turn.window.document)).toEqual([{ id: "msg-2", text: "two" }, { id: "msg-1", text: "one" }]);
+    turn.window.close();
+    const older = new JSDOM('<main><div data-message-id="m1"><div data-message-author-role="user"><div class="whitespace-pre-wrap">one</div></div></div></main>');
+    expect(submittedPromptEntries(older.window.document)).toEqual([{ id: "m1", text: "one" }]);
+    older.window.close();
+    const bare = new JSDOM('<main><div data-message-author-role="user"><div class="whitespace-pre-wrap">x</div></div></main>');
+    expect(submittedPromptEntries(bare.window.document)).toEqual([{ id: null, text: "x" }]);
+    bare.window.close();
   });
 });
 

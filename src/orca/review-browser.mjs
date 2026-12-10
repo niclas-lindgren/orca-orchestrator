@@ -279,12 +279,20 @@ const SUBMITTED_MESSAGES_JS = `JSON.stringify((${submittedUserMessages.toString(
 // ChatGPT virtualizes long conversations: only rendered turns are in the DOM, so a rendered count is not the
 // submitted count. Each resolved prompt does carry a stable per-message id, which is what proves "new since".
 export function submittedPromptEntries(document) {
+  // The current layout marks each submitted prompt with data-accepted-prompt-id (and it is the element that carries
+  // the stable id). Older layouts expose author roles or a user bubble instead; use those only when absent.
+  const prompts = [...document.querySelectorAll("main [data-accepted-prompt-id]")];
   const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
-  const bubbles = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
-  const users = bubbles.length ? bubbles : [...document.querySelectorAll('main [data-accepted-prompt-id]')];
+  const bubbles = [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  const users = prompts.length ? prompts : roles.length ? roles : bubbles;
   return users.map((user) => {
     const message = user.querySelector(".whitespace-pre-wrap") || user;
-    const id = user.getAttribute("data-accepted-prompt-id") || user.getAttribute("data-message-id") || null;
+    // The id may sit on the prompt container or on an enclosing turn, depending on the layout that rendered it.
+    const id = user.getAttribute("data-accepted-prompt-id")
+      || user.closest?.("[data-accepted-prompt-id]")?.getAttribute("data-accepted-prompt-id")
+      || user.getAttribute("data-message-id")
+      || user.closest?.("[data-message-id]")?.getAttribute("data-message-id")
+      || null;
     return { id, text: message.innerText ?? message.textContent ?? "" };
   });
 }
