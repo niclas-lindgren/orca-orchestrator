@@ -647,13 +647,17 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
   // page showing the same text may be an older conversation in the project, so it is never confirmed here.
   if (intent.beforeCount === 0 && sent.ok) {
     // Record the failed click so a later, unrelated reconciliation cannot attribute an older conversation to it.
-    writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" });
+    try { writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" }); } catch { /* reported below */ }
     return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
   }
   if (sent.ok) {
     writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url, ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
     return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
   }
+  // Persist the click outcome whatever happened next: if the page never reconciled, this still records that the send
+  // was ambiguous, so no later reconciliation can attribute an existing conversation to it. It is written before the
+  // evidence below, because a disconnected host or an unrendered prompt must not lose the record.
+  try { writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" }); } catch { /* the state error is reported below */ }
   const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
   const state = pageState(exec, cwd, pageId, url);
   const evidence = {
