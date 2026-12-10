@@ -1,8 +1,11 @@
 // ChatGPT review through the Orca browser: one command per step so agents never rebuild the
 // focus/URL/draft/Send-ref dance by hand. Advisory plumbing; it never decides a verdict.
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
-import { requireSetting } from "../config.mjs";
+import { peekConfig, requireSetting } from "../config.mjs";
+import { browserCapabilityReport } from "./capabilities.mjs";
 import { defaultStateDir } from "../auto/state.mjs";
 import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSendIntent } from "./review-send-state.mjs";
 
@@ -10,6 +13,31 @@ import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSend
 // (`review.projectId` / `review.projectName` in orca.config.json). The slug after the id is optional
 // in ChatGPT URLs, so the project is matched by its id.
 export const reviewProjectId = () => requireSetting("review.projectId");
+// Opt-in escape hatch, only for a project view that will not load. An outside chat is recorded as such in every
+// receipt, and a page may never mix the two modes.
+export const outsideProjectAllowed = () => peekConfig()?.review?.allowOutsideProject === true;
+export const OUTSIDE_LANDING_URL = "https://chatgpt.com/";
+/** A plain chatgpt.com chat (no project path). Project URLs of another project are never outside chats. */
+// ChatGPT shows a placeholder conversation id ("c/local-chatgpt:<uuid>") until the server assigns the real one, so a
+// recorded sentUrl can be a placeholder for the same conversation now shown with a real id. The prompt evidence is
+// still required before anything is confirmed.
+export const isPlaceholderConversation = (url) => /\/c\/local-chatgpt(%3A|:)/i.test(String(url ?? ""));
+// A recorded placeholder is the only wildcard, and it is resolved to the real conversation id as soon as one is seen.
+const sameConversation = (recorded, current, outside) =>
+  recorded === current ||
+  (isPlaceholderConversation(recorded) && (outside ? isOutsideChatUrl(current, { conversation: true }) : isReviewProjectUrl(current, { conversation: true })));
+
+export function isOutsideChatUrl(url, { conversation = false } = {}) {
+  try {
+    const u = new URL(url);
+    if (u.origin !== "https://chatgpt.com") return false;
+    if (u.pathname.startsWith("/g/")) return false;
+    if (u.pathname === "/" || u.pathname === "") return !conversation;
+    return /^\/c\/[\w.%:-]+$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
 export const reviewProjectUrl = () => `https://chatgpt.com/g/${reviewProjectId()}/project`;
 const composerNames = () => ["Ask ChatGPT", `New chat in ${requireSetting("review.projectName")}`, "Reply to ChatGPT"];
 const DISCLAIMER = "ChatGPT can make mistakes";
@@ -17,8 +45,11 @@ const DISCLAIMER = "ChatGPT can make mistakes";
 /** @typedef {{status: number | null, stdout: string, stderr: string}} ExecResult */
 /** @typedef {(command: string, args: string[], cwd: string) => ExecResult} Exec */
 /** @type {Exec} */
-const defaultExec = (command, args, cwd) =>
-  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+// Browser transport calls are bounded so a hung desktop bridge cannot stall a guarded receipt; a timed-out read is
+// ambiguous and never authorizes a click.
+export const BROWSER_CALL_TIMEOUT_MS = 20_000;
+const defaultExec = (command, args, cwd, options) =>
+  spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: options?.timeoutMs ?? BROWSER_CALL_TIMEOUT_MS });
 /** @type {(ms: number) => void} */
 const defaultSleep = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -32,13 +63,36 @@ function mainCheckout(exec, cwd) {
   return common.endsWith("/.git") ? common.slice(0, -"/.git".length) : cwd;
 }
 
+/**
+ * Orca resolves "current" (and a bridged host's tab scope) from the working directory of the CLI call, not from the
+ * guard's own checkout. Guard state stays with the main checkout; the browser calls run in `workspace` when one is
+ * named, which must be a worktree of the same repository. Without it they run in the main checkout.
+ */
+function browserScope(exec, repoRoot, workspace) {
+  const main = mainCheckout(exec, repoRoot);
+  if (!workspace) return { main, cwd: main };
+  const canonical = (p) => { try { return realpathSync(p); } catch { return null; } };
+  if (!isAbsolute(workspace)) return { error: refuse("WORKSPACE_INVALID", "--workspace must be an absolute path") };
+  const real = canonical(workspace);
+  if (!real) return { error: refuse("WORKSPACE_INVALID", "--workspace does not exist") };
+  // It must be a worktree ROOT (not a nested directory), so Orca resolves exactly this workspace.
+  const top = exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], real);
+  const topdir = top.status === 0 ? canonical(top.stdout.trim()) : null;
+  if (topdir !== real) return { error: refuse("WORKSPACE_INVALID", "--workspace must be the root of a Git worktree") };
+  const r = exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], real);
+  const common = r.status === 0 ? r.stdout.trim() : "";
+  const root = common.endsWith("/.git") ? common.slice(0, -"/.git".length) : null;
+  if (root === null || (canonical(root) ?? root) !== (canonical(main) ?? main)) return { error: refuse("WORKSPACE_NOT_OF_REPO", `--workspace must be a worktree of ${main}`) };
+  return { main, cwd: real };
+}
+
 // ProseMirror innerText inflates blank paragraph separators; preserve single line breaks and indentation.
 const normDraft = (t) => t.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "\n\n").trim();
 
 const refuse = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
 
 function orca(exec, cwd, args) {
-  const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd);
+  const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd, { timeoutMs: BROWSER_CALL_TIMEOUT_MS });
   try {
     const body = JSON.parse(result.stdout);
     if (body.ok === false) return { error: body.error?.message ?? "orca error", code: body.error?.code };
@@ -78,11 +132,28 @@ export function conversationId(url) {
   }
 }
 
+// A runtime whose browser is hosted by a connected desktop (the bridge) refuses `--worktree all` with
+// this code: tabs are scoped to one host workspace. Only that refusal triggers the narrower listing;
+// any other failure stays a failure.
+const BRIDGE_SCOPE_CODE = "desktop_browser_bridge_out_of_scope";
+
+/** List tabs across worktrees, or only the caller's workspace when the runtime's browser bridge refuses `all`. */
+function listTabs(exec, cwd) {
+  const all = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
+  if (all.code !== BRIDGE_SCOPE_CODE) return all;
+  const current = orca(exec, cwd, ["tab", "list", "--worktree", "current"]);
+  return current.error ? current : { ...current, scope: "current" };
+}
+
 function activeTab(exec, cwd, pageId) {
-  const tabs = orca(exec, cwd, ["tab", "list", "--worktree", "all"]);
+  const tabs = listTabs(exec, cwd);
   if (tabs.error) return browserFailure("TAB_LIST_FAILED", tabs);
   const tab = (tabs.value.tabs ?? []).find((t) => t.browserPageId === pageId);
-  if (!tab) return refuse("PAGE_NOT_FOUND", pageId);
+  if (!tab) {
+    return refuse("PAGE_NOT_FOUND", tabs.scope === "current"
+      ? `${pageId} (this runtime lists only the current workspace's tabs; pass --workspace PATH, a worktree of this repository that owns the page)`
+      : pageId);
+  }
   return { ok: true, tab };
 }
 
@@ -90,8 +161,9 @@ function activeTab(exec, cwd, pageId) {
 function focus(exec, cwd, pageId, projectId = reviewProjectId()) {
   const found = activeTab(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.tab.url, { projectId })) return refuse("WRONG_PROJECT", found.tab.url);
-  return { ok: true, url: found.tab.url };
+  if (isReviewProjectUrl(found.tab.url, { projectId })) return { ok: true, url: found.tab.url, outsideProject: false };
+  if (outsideProjectAllowed() && isOutsideChatUrl(found.tab.url)) return { ok: true, url: found.tab.url, outsideProject: true };
+  return refuse("WRONG_PROJECT", found.tab.url);
 }
 
 // Orca's `snapshot` command does not accept `--expect-url` (it is read-only); the URL guard is applied to
@@ -129,6 +201,39 @@ export function composerDraftText(element) {
     .join("\n");
 }
 
+// Read-only page health: a disabled Send means nothing can be sent, and ChatGPT's project page can load without
+// its chat list ("Could not load project chats"), which explains a missing composer.
+export const PAGE_STATE_JS = `(() => {
+  const main = document.querySelector('main')?.innerText || document.querySelector('main')?.textContent || '';
+  const send = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || ''));
+  const composer = document.querySelector('#prompt-textarea, [contenteditable=true]');
+  return JSON.stringify({
+    sendPresent: Boolean(send),
+    sendDisabled: send ? Boolean(send.disabled) : null,
+    // A link in the composer makes some ChatGPT builds check project permissions before sending; when that check
+    // fails, Send stays disabled and the page shows "Couldn't check project permissions. Retry to attach files".
+    // No regular expression here: this string is a template literal, so an escaped character such as \S would reach
+    // the browser as a literal S and make the whole expression a syntax error.
+    composerHasLink: Boolean(composer && (composer.querySelector('a[href]') || (composer.innerText || composer.textContent || "").includes("http"))),
+    loadErrors: [/could(?:n't| not) load (?:project )?chats/i, /can.t load projects/i].some((re) => re.test(main)) ? ['project-load-failed'] : [],
+  });
+})()`;
+
+function pageState(exec, cwd, pageId, url) {
+  const r = evaluate(exec, cwd, pageId, PAGE_STATE_JS, url);
+  // An unreadable page state is not permission to send: callers must treat it as unknown and stop.
+  if (!r.ok) return { unreadable: true };
+  try {
+    const parsed = JSON.parse(r.text);
+    return {
+      sendPresent: parsed?.sendPresent === true,
+      sendDisabled: typeof parsed?.sendDisabled === "boolean" ? parsed.sendDisabled : null,
+      composerHasLink: parsed?.composerHasLink === true,
+      loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [],
+    };
+  } catch { return { unreadable: true }; }
+}
+
 const DRAFT_JS = `(() => { const e = document.querySelector('#prompt-textarea, textarea, [contenteditable=true]'); return (${composerDraftText.toString()})(e); })()`;
 export const FIRST_MESSAGE_JS =
   "(() => { const user = document.querySelector('main [data-message-author-role=\"user\"], main [data-user-message-bubble=\"true\"]'); const message = user?.querySelector('.whitespace-pre-wrap') || user; if (message) return JSON.stringify({ text: message.innerText || '', fallback: false }); const m = document.querySelector('main')?.innerText || ''; const i = m.indexOf('You said:'); if (i < 0) return JSON.stringify({ text: '', fallback: true }); const j = m.indexOf('ChatGPT said:', i); return JSON.stringify({ text: m.slice(i + 9, j < 0 ? undefined : j), fallback: true }); })()";
@@ -143,16 +248,35 @@ function firstMessageResult(value) {
   }
 }
 
+// The assistant text is read from the turn that carries the recorded prompt id, so a reply to an earlier request in
+// the same conversation cannot be mistaken for this one.
+const REPLY_JS_FOR = (promptId) => `(() => {
+  const p = document.querySelector('main [data-accepted-prompt-id="${promptId}"]');
+  if (!p) return JSON.stringify({ missing: true });
+  const turn = p.closest('[data-virtualized-turn], article, [data-testid^="conversation-turn"]') || p.parentElement;
+  const m = turn ? (turn.innerText || '') : '';
+  const i = m.lastIndexOf('ChatGPT said:');
+  return JSON.stringify({ reply: i < 0 ? '' : m.slice(i), blocked: /cloudflare_challenge|verify you are human/i.test(m || '') });
+})()`;
+
 const REPLY_JS =
   "(() => { const m = document.querySelector('main')?.innerText || ''; const i = m.lastIndexOf('ChatGPT said:'); return JSON.stringify({ reply: i < 0 ? '' : m.slice(i), blocked: /cloudflare_challenge|verify you are human/i.test(m) }); })()";
 
 /** Open the configured ChatGPT project page and prove it is ready: right project, logged in, composer present. */
-export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000 }) {
-  repoRoot = mainCheckout(exec, repoRoot);
-  const created = orca(exec, repoRoot, ["tab", "create", "--url", reviewProjectUrl()]);
+export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
+  // Optional dedicated browser profile for review chats. A desktop-bridged host cannot choose profiles
+  // (the desktop owns them), so that is a refusal, never a silent retry in the default profile.
+  const profileId = peekConfig()?.review?.profileId;
+  const created = orca(exec, repoRoot, ["tab", "create", "--url", reviewProjectUrl(), ...(profileId ? ["--profile", profileId] : [])]);
+  if (created.error && profileId && created.code === "desktop_browser_bridge_not_forwarded") {
+    return { ...refuse("PROFILE_NOT_CONTROLLABLE", "review.profileId is set but this host's browser is hosted by a desktop, which owns profiles. Select the profile on the desktop (open the review tab there) or remove review.profileId."), causeCode: created.code };
+  }
   if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
-  const pageId = created.value.browserPageId;
-  const focused = focus(exec, repoRoot, pageId);
+  let pageId = created.value.browserPageId;
+  let focused = focus(exec, repoRoot, pageId);
   if (!focused.ok) return focused;
   // The page is still loading right after create; poll for the composer before giving up.
   let snap;
@@ -162,11 +286,28 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
     if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
       return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
     }
-    if (findRef(snap.refs, "textbox", composerNames())) return { ok: true, pageId, url: focused.url };
+    if (findRef(snap.refs, "textbox", composerNames())) {
+      if (focused.outsideProject !== false || focused.url !== reviewProjectUrl()) {
+        return refuse("OPEN_WRONG_LANDING", `review-open must land on the project page ${reviewProjectUrl()}, not ${focused.url}; nothing was sent.`);
+      }
+      // Revalidate immediately before reporting readiness: the page can navigate while the snapshot is polled.
+      const still = focus(exec, repoRoot, pageId);
+      if (!still.ok || still.url !== reviewProjectUrl() || still.outsideProject !== false) {
+        return refuse("OPEN_WRONG_LANDING", `the page moved away from ${reviewProjectUrl()} while it was loading; nothing was sent.`);
+      }
+      return { ok: true, pageId, url: focused.url, outsideProject: focused.outsideProject === true };
+    }
     if (i < attempts - 1) sleep(intervalMs);
   }
+  const state = pageState(exec, repoRoot, pageId, focused.url);
   orca(exec, repoRoot, ["tab", "close", "--page", pageId]);
-  return refuse("COMPOSER_MISSING", snap?.origin);
+  // Opt-in only: the project view itself will not load, so open a plain chat instead and say so in the receipt.
+  if (outsideProjectAllowed()) {
+    const fallback = reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs, profileId, reason: state?.loadErrors?.length ? "project-load-failed" : "composer-missing" });
+    return fallback;
+  }
+  const loaded = state?.loadErrors?.length ? ` the page reports ${state.loadErrors.join(", ")} (ChatGPT's project view did not finish loading)` : "";
+  return { ...refuse("COMPOSER_MISSING", `${snap?.origin ?? focused.url}: no composer appeared before the timeout.${loaded} Nothing was sent.`), ...(state ? { pageState: state } : {}) };
 }
 
 /**
@@ -175,10 +316,42 @@ export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep,
  * whether browser review is available; Orca status flags (desktopWindowStatus, identity/profile
  * support, a tab with loaded:false) are not evidence either way.
  */
+/** The opt-in fallback: a plain chatgpt.com chat, never presented as a project chat. */
+function reviewOpenOutsideProject({ repoRoot, exec, sleep, attempts, intervalMs, profileId, reason }) {
+  const created = orca(exec, repoRoot, ["tab", "create", "--url", OUTSIDE_LANDING_URL, ...(profileId ? ["--profile", profileId] : [])]);
+  if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
+  const pageId = created.value.browserPageId;
+  const focused = focus(exec, repoRoot, pageId);
+  if (!focused.ok) return focused;
+  for (let i = 0; i < attempts; i += 1) {
+    const snap = snapshot(exec, repoRoot, pageId);
+    if (!snap.ok) return snap;
+    if (snap.refs.some((r) => r.role === "button" && /^(log in|sign up|sign in)/i.test(r.name ?? ""))) {
+      return refuse("NOT_LOGGED_IN", "Log in to chatgpt.com in the Orca browser, then rerun");
+    }
+    if (findRef(snap.refs, "textbox", composerNames())) {
+      if (focused.url !== OUTSIDE_LANDING_URL || focused.outsideProject !== true) {
+        return refuse("OPEN_WRONG_LANDING", `the fallback must land on ${OUTSIDE_LANDING_URL}, not ${focused.url}; nothing was sent.`);
+      }
+      const still = focus(exec, repoRoot, pageId);
+      if (!still.ok || still.url !== OUTSIDE_LANDING_URL || still.outsideProject !== true) {
+        return refuse("OPEN_WRONG_LANDING", `the fallback page moved away from ${OUTSIDE_LANDING_URL} while it was loading; nothing was sent.`);
+      }
+      return { ok: true, pageId, url: focused.url, outsideProject: true, outsideProjectReason: reason,
+        note: "review.allowOutsideProject is enabled and the configured project view would not load; this chat is NOT in the review project, and every receipt records that." };
+    }
+    if (i < attempts - 1) sleep(intervalMs);
+  }
+  orca(exec, repoRoot, ["tab", "close", "--page", pageId]);
+  return refuse("COMPOSER_MISSING", `${OUTSIDE_LANDING_URL}: no composer appeared in the fallback plain chat either. Nothing was sent.`);
+}
+
 export function reviewCheck(options) {
   const opened = reviewOpen(options);
   if (!opened.ok) return opened;
-  const repoRoot = mainCheckout(options.exec ?? defaultExec, options.repoRoot);
+  const scope = browserScope(options.exec ?? defaultExec, options.repoRoot, options.workspace);
+  if (scope.error) return scope.error;
+  const repoRoot = scope.cwd;
   const closed = closeTab(options.exec ?? defaultExec, repoRoot, opened.pageId);
   return { ok: true, ready: true, url: opened.url, probeTabClosed: closed };
 }
@@ -186,13 +359,60 @@ export function reviewCheck(options) {
 // Read structured user messages only; page-wide text is not submission proof.
 export function submittedUserMessages(document) {
   const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
-  const users = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  const bubbles = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  // ChatGPT's turn layout (virtualized turns; no author-role attribute) marks the user's prompt container with
+  // data-accepted-prompt-id, next to an `h4[data-conversation-role=user]` heading. It is only present once the
+  // turn has been rendered; while a reply is still being generated the prompt may be absent from the page.
+  const users = bubbles.length ? bubbles : [...document.querySelectorAll('main [data-accepted-prompt-id]')];
   return users.map((user) => {
     const message = user.querySelector('.whitespace-pre-wrap') || user;
     return message.innerText ?? message.textContent ?? "";
   });
 }
 const SUBMITTED_MESSAGES_JS = `JSON.stringify((${submittedUserMessages.toString()})(document))`;
+
+// ChatGPT virtualizes long conversations: only rendered turns are in the DOM, so a rendered count is not the
+// submitted count. Each resolved prompt does carry a stable per-message id, which is what proves "new since".
+export function submittedPromptEntries(document) {
+  // The current layout marks each submitted prompt with data-accepted-prompt-id (and it is the element that carries
+  // the stable id). Older layouts expose author roles or a user bubble instead; use those only when absent.
+  const prompts = [...document.querySelectorAll("main [data-accepted-prompt-id]")];
+  const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
+  const bubbles = [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  const users = prompts.length ? prompts : roles.length ? roles : bubbles;
+  return users.map((user) => {
+    const message = user.querySelector(".whitespace-pre-wrap") || user;
+    // The id may sit on the prompt container or on an enclosing turn, depending on the layout that rendered it.
+    const id = user.getAttribute("data-accepted-prompt-id")
+      || user.closest?.("[data-accepted-prompt-id]")?.getAttribute("data-accepted-prompt-id")
+      || user.getAttribute("data-message-id")
+      || user.closest?.("[data-message-id]")?.getAttribute("data-message-id")
+      || null;
+    return { id, text: message.innerText ?? message.textContent ?? "" };
+  });
+}
+const SUBMITTED_ENTRIES_JS = `JSON.stringify((${submittedPromptEntries.toString()})(document))`;
+
+function messageEntries(exec, cwd, pageId, url) {
+  const result = evaluate(exec, cwd, pageId, SUBMITTED_ENTRIES_JS, url);
+  if (!result.ok) return result;
+  try {
+    const raw = JSON.parse(result.text);
+    if (!Array.isArray(raw)) throw new Error();
+    const entries = raw.map((e) => (typeof e === "string" ? { id: null, text: e } : { id: typeof e?.id === "string" ? e.id : null, text: typeof e?.text === "string" ? e.text : null }));
+    if (entries.some((e) => e.text === null)) throw new Error();
+    return { ok: true, entries };
+  } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
+}
+
+/** The last rendered prompt is this intent's request AND it is newer than the intent's recorded baseline. */
+function isNewSubmission(entries, exactHash, looseHash, beforeLastId, beforeCount) {
+  const last = entries.at(-1);
+  if (!last || !sameMessage(last.text, exactHash, looseHash)) return false;
+  // Ids survive virtualization; a rendered count does not. Fall back to the count only when no id was recorded.
+  if (beforeLastId && last.id) return last.id !== beforeLastId;
+  return entries.length === beforeCount + 1;
+}
 
 function submittedMessages(exec, cwd, pageId, url) {
   const result = evaluate(exec, cwd, pageId, SUBMITTED_MESSAGES_JS, url);
@@ -204,40 +424,124 @@ function submittedMessages(exec, cwd, pageId, url) {
   } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
 }
 
+// ChatGPT re-renders the submitted prompt with its own formatting: CRLF differences, paragraph breaks collapsed,
+// and line breaks inserted around links and punctuation. That makes the exact normalized hash differ for a
+// message delivered verbatim. The renderer-normalized hash below only undoes those observed rendering effects:
+// whitespace runs collapse to one space, and pure-punctuation or URL tokens are glued to their neighbours. Words
+// and numbers are never merged, so "issue 12 34" and "issue 1234" stay different messages.
+export const rendererNormalized = (text) =>
+  String(text)
+    .replace(/\r\n?/g, "\n")
+    .replace(/\s+/g, " ")              // rendering collapses paragraph breaks and wraps lines
+    .replace(/\s+(?=[([{<"\'`])/g, "")  // no space before an opening bracket or quote
+    .replace(/([([{<"\'`])\s+/g, "$1")  // no space after one
+    .replace(/\s+(?=[)\]}>.,;:!?\'"`])/g, ""); // no space before closing punctuation
+export const looseMessageHash = (text) => messageHash(rendererNormalized(text));
+/** A legacy intent has no loose hash; an operator-supplied exact prior request proves it without weakening the check. */
+const priorLooseHash = (intent, priorMessage) =>
+  intent?.looseHash ?? (priorMessage && messageHash(normDraft(priorMessage)) === intent?.messageHash ? looseMessageHash(priorMessage) : undefined);
+const sameMessage = (displayed, exactHash, looseHash) =>
+  messageHash(normDraft(displayed ?? "")) === exactHash || (Boolean(looseHash) && looseMessageHash(displayed ?? "") === looseHash);
+
 function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (!intent || intent.pageId !== pageId || intent.messageHash !== messageHash(normDraft(message))) {
     return refuse("SEND_INTENT_MISMATCH", "No matching durable send intent. Preserve the page and inspect it; do not resend.");
   }
+  // An ambiguous first send whose click errored stays unattributed: an existing conversation that happens to hold the
+  // same request is not evidence that this attempt created it.
+  if (intent.state === "sent" && typeof intent.sentLastId !== "string") {
+    return refuse("SEND_UNATTRIBUTED", "This page recorded a confirmed send before prompt identities were stored, so no conversation can be attributed to it with evidence; record the chat that was actually sent.");
+  }
+  if (intent.beforeCount === 0 && intent.click !== "ok") {
+    return refuse("SEND_UNATTRIBUTED", `A first request is only attributed when its Send click is known to have succeeded (recorded: ${intent.click ?? "none"}); inspect the page and record a new chat if you sent it yourself. Do not resend.`);
+  }
   const found = focus(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.url, { conversation: true }) ||
-      (conversationId(intent.url) && found.url !== intent.url) ||
-      (intent.sentUrl && found.url !== intent.sentUrl)) {
+  // The page must still be the same kind of conversation this intent was recorded in: a project chat stays a
+  // project chat, and an opt-in outside chat stays outside.
+  const rightKind = intent.outsideProject
+    ? isOutsideChatUrl(found.url, { conversation: true }) && found.outsideProject === true
+    : isReviewProjectUrl(found.url, { conversation: true }) && found.outsideProject === false;
+  if (!rightKind ||
+      (conversationId(intent.url) && !sameConversation(intent.url, found.url, intent.outsideProject === true)) ||
+      (intent.sentUrl && !sameConversation(intent.sentUrl, found.url, intent.outsideProject === true))) {
     return refuse("SEND_UNCONFIRMED", "The pinned page is not the intended conversation; do not resend.");
   }
-  const submitted = submittedMessages(exec, cwd, pageId, found.url);
+  // A first request must prove it started from the project landing page: from anywhere else, a conversation that
+  // merely contains the same text cannot be told apart from one that predates this attempt.
+  if (intent.beforeCount === 0 && intent.url !== (intent.outsideProject ? OUTSIDE_LANDING_URL : reviewProjectUrl())) {
+    return refuse("SEND_UNCONFIRMED", "This intent records a first request that did not start from the project landing page, so the resulting conversation cannot be attributed to it; do not resend.");
+  }
+  const submitted = messageEntries(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
-  if (submitted.messages.length !== intent.beforeCount + 1 ||
-      messageHash(normDraft(submitted.messages.at(-1) ?? "")) !== intent.messageHash) {
+  const lastEntry = submitted.entries.at(-1);
+  // Nothing rendered yet is retryable (the prompt may hydrate); a rendered prompt without a stable id is not.
+  if (!lastEntry) {
+    return refuse("SEND_UNCONFIRMED", "No submitted prompt is rendered yet. This is not proof of non-delivery; do not resend.");
+  }
+  if (!lastEntry.id) return refuse("SUBMISSION_UNIDENTIFIED", "The submitted prompt carries no stable identity, so delivery cannot be proven; do not resend.");
+  if (intent.sentLastId !== undefined && lastEntry.id !== intent.sentLastId) {
+    return refuse("SEND_UNCONFIRMED", "The conversation's newest prompt is not the one this page recorded as submitted; do not resend.");
+  }
+  if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
-  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash };
+  const last = submitted.entries.at(-1);
+  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash, outsideProject: intent.outsideProject === true, ...(last?.id ? { lastId: last.id } : {}) };
 }
 
 /** Read-only reconciliation: never fills, clicks, creates a chat, clears a lock or retries a send. */
-export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   try {
-    const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+    const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
     return reconcileIntent(exec, repoRoot, pageId, message, readSendIntent(paths));
   } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
 }
 
+// A long conversation can leave the composer and its Send button out of the rendered viewport, so the snapshot has no
+// ref for them. Scrolling is a pinned, read-only-adjacent action (exact page and URL), and it changes no content.
+const SCROLL_JS = "(() => { window.scrollTo(0, document.body.scrollHeight); return 'ok'; })()";
+function scrollToBottom(exec, cwd, pageId, url) {
+  const r = evaluate(exec, cwd, pageId, SCROLL_JS, url);
+  return r.ok;
+}
+
+/**
+ * Some ChatGPT builds do not register a programmatic fill: the text appears, but no Send button is offered, or Send
+ * stays disabled. Typing through the browser's own editing pipeline does register it. This runs entirely inside the
+ * page expression, so it carries the same exact page and URL guard as `fill`; it never uses an unguarded command.
+ */
+const typeIntoComposer = (message) => `(() => {
+  const e = document.querySelector('#prompt-textarea, [contenteditable=true]');
+  if (!e) return JSON.stringify({ ok: false, reason: 'no-composer' });
+  e.focus();
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(e);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  document.execCommand('delete');
+  const inserted = document.execCommand('insertText', false, ${JSON.stringify(message)});
+  return JSON.stringify({ ok: inserted === true, len: (e.innerText || '').length });
+})()`;
+
+function typedFill(exec, cwd, pageId, url, message) {
+  const r = evaluate(exec, cwd, pageId, typeIntoComposer(message), url);
+  if (!r.ok) return false;
+  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  return draft.ok && normDraft(draft.text) === normDraft(message);
+}
+
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
-  repoRoot = mainCheckout(exec, repoRoot);
-  const paths = sendStatePaths(stateDir ?? defaultStateDir(repoRoot), pageId);
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
+  const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
   let release;
   try {
     release = acquireSendLock(paths);
@@ -246,24 +550,65 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous?.history?.includes(messageHash(normDraft(message)))) return refuse("SEND_ALREADY_SUBMITTED", "This message hash was already submitted on this page; no resend is authorized.");
     if (previous?.messageHash === messageHash(normDraft(message))) {
       const reconciled = reconcileIntent(exec, repoRoot, pageId, message, previous);
-      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url });
+      // Resolve the placeholder to the conversation id ChatGPT assigned, so the wildcard is not reused later.
+      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url, ...(reconciled.lastId ? { sentLastId: reconciled.lastId } : {}) });
       return reconciled;
     }
     if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
     const focused = focus(exec, repoRoot, pageId);
     if (!focused.ok) return focused;
-    const baseline = submittedMessages(exec, repoRoot, pageId, focused.url);
-    if (!baseline.ok) return baseline;
+    let baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
+    if (!baselineRead.ok) return baselineRead;
+    // A conversation scrolled up renders none of its turns; scrolling changes no content and lets the baseline be read.
+    if (baselineRead.entries.length === 0 && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      baselineRead = messageEntries(exec, repoRoot, pageId, focused.url);
+      if (!baselineRead.ok) return baselineRead;
+    }
+    if (baselineRead.entries.length === 0 && conversationId(focused.url)) {
+      return refuse("SEND_BASELINE_UNRENDERED", "The conversation's earlier turns are not rendered, so the new submission could not be distinguished from them; nothing was sent. Scroll the review tab to the newest turn in the hosting browser and retry.");
+    }
+    const baseline = { ok: true, messages: baselineRead.entries.map((e) => e.text) };
+    const baselineLastId = baselineRead.entries.at(-1)?.id ?? null;
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
-    if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
-        baseline.messages.length !== previous.beforeCount + 1 ||
-        messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash)) {
+    if (previous && typeof previous.sentLastId !== "string") {
+      return refuse("SEND_UNATTRIBUTED", "The previous confirmed send on this page recorded no prompt identity, so a follow-up here cannot be attributed; start a new review chat.");
+    }
+    if (previous && baselineRead.entries.at(-1)?.id !== previous.sentLastId) {
+      return refuse("SEND_BASELINE_CHANGED", "The conversation's newest prompt is not the one this page recorded; inspect it before continuing.");
+    }
+    if (previous && (previous.pageId !== pageId || !sameConversation(previous.sentUrl, focused.url, previous.outsideProject === true) ||
+        !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHash(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
+      const lastText = baselineRead.entries.at(-1)?.text ?? "";
+      if (previous && previous.looseHash === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
+          messageHash(normDraft(lastText)) !== previous.messageHash && priorLooseHash(previous, priorMessage) === undefined) {
+        return refuse("SEND_PRIOR_INTENT_LEGACY", "The previous request's stored intent predates whitespace-insensitive evidence, so its delivered message cannot be matched exactly (ChatGPT re-renders whitespace). Pass --prior-message-file with the exact earlier request file to prove the baseline, or start a fresh chat. Nothing was sent.");
+      }
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
     }
-    const before = snapshot(exec, repoRoot, pageId);
+    let before = snapshot(exec, repoRoot, pageId);
     if (!before.ok) return before;
-    const composer = findRef(before.refs, "textbox", composerNames());
+    let composer = findRef(before.refs, "textbox", composerNames());
+    if (!composer && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      before = snapshot(exec, repoRoot, pageId);
+      if (!before.ok) return before;
+      composer = findRef(before.refs, "textbox", composerNames());
+    }
     if (!composer) return refuse("COMPOSER_MISSING", before.origin);
+    // A first request is only attributable when it starts a new chat: from inside an existing conversation it could be
+    // indistinguishable from a follow-up to something else.
+    if (!previous) {
+      const landing = focused.outsideProject ? OUTSIDE_LANDING_URL : reviewProjectUrl();
+      if (focused.url !== landing) {
+        return refuse("SEND_NOT_FROM_LANDING", `The first request for this page must start from ${landing}; nothing was typed or sent.`);
+      }
+      if (baselineRead.entries.length !== 0) {
+        return refuse("SEND_BASELINE_NOT_EMPTY", "The new chat already shows submitted prompts, so a first request cannot be attributed to it; nothing was typed or sent.");
+      }
+    }
+    // A chat-list load error ("Could not load project chats") does not prevent submitting from a new chat: verified
+    // live, a project landing page with that error created a new conversation normally. It is reported, not fatal;
+    // the hard gate is whether Send is enabled once the draft is in place.
+    const page = pageState(exec, repoRoot, pageId, focused.url);
     const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!existingDraft.ok) return existingDraft;
     if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) return refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it.");
@@ -272,24 +617,79 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
-    const after = snapshot(exec, repoRoot, pageId);
+    // No Send button (or a disabled one) after a fill that left the text in place means the app did not register it.
+    const typedState = pageState(exec, repoRoot, pageId, focused.url);
+    if (!typedState?.unreadable && !typedState?.composerHasLink && (typedState?.sendPresent !== true || typedState?.sendDisabled !== false)) {
+      // A typed fill clears the composer first, so a failed one leaves neither the request nor a usable Send.
+      if (!typedFill(exec, repoRoot, pageId, focused.url, message)) {
+        return refuse("TYPED_FILL_FAILED", "The request could not be typed into the composer and the previous contents were cleared; nothing was sent. Reconcile or retry with the same page and message file.");
+      }
+    }
+    // The exact draft is revalidated after every fallback, immediately before the click.
+    const finalDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
+    if (!finalDraft.ok) return finalDraft;
+    if (normDraft(finalDraft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message immediately before Send; nothing was sent.");
+    let after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
-    const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    let send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    if (!send && scrollToBottom(exec, repoRoot, pageId, focused.url)) {
+      after = snapshot(exec, repoRoot, pageId);
+      if (!after.ok) return after;
+      send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    }
     if (!send) return refuse("SEND_MISSING", after.origin);
-    const current = submittedMessages(exec, repoRoot, pageId, focused.url);
-    if (!current.ok) return current;
-    if (JSON.stringify(current.messages) !== JSON.stringify(baseline.messages)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
-    const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length,
-      messageHash: messageHash(normDraft(message)), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
+    // The draft is filled, so Send should now be enabled. It is only trusted with the draft in place, before the
+    // intent is persisted or anything is clicked. Nothing is clicked on an unreadable or disabled Send: typing the
+    // request by hand in the hosting browser is the operator's own action, not something this adapter can pin.
+    const ready = pageState(exec, repoRoot, pageId, focused.url);
+    if (ready?.unreadable) {
+      return { ...refuse("SEND_STATE_UNREADABLE", "The page's Send state could not be read, so nothing was clicked; the request is in the composer. Retry, or reconcile with the same page and message file; do not resend."), pageState: ready };
+    }
+    if (ready.sendDisabled === true && ready.composerHasLink) {
+      return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
+    }
+    // Readiness is proven, never assumed: a Send that is missing, disabled or unreadable is not permission to click.
+    if (ready.sendPresent !== true || ready.sendDisabled !== false) {
+      return { ...refuse("SEND_DISABLED", `Send is not usable (present: ${ready.sendPresent === true}, disabled: ${ready.sendDisabled === true}) with the request in place${ready.loadErrors?.length ? `, also reporting ${ready.loadErrors.join(", ")}` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
+    }
+    if (ready?.sendDisabled === true && ready.composerHasLink) {
+      return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
+    }
+    if (ready?.sendDisabled === true) {
+      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request in place${ready.loadErrors?.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
+    }
+    const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
+    if (!currentEntries.ok) return currentEntries;
+    if (JSON.stringify(currentEntries.entries) !== JSON.stringify(baselineRead.entries)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
+    const intent = { version: 1, pageId, url: focused.url, outsideProject: focused.outsideProject === true, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
+      messageHash: messageHash(normDraft(message)), looseHash: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
     // Failure/crash from this point is ambiguous even if the browser reports an error.
     writeSendIntent(paths, intent);
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
-    if (clicked.error) return { ...refuse("SEND_UNCONFIRMED", "Send may have been delivered. Restore the browser host if needed and run review-reconcile with the same page/message file; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId };
-    const sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    // The outcome is recorded immediately after the click and before any reconciliation: a crash between the click and
+    // the record must not leave an intent that later reconciliation could attribute. A failed write stops here.
+    const attempted = { ...intent, click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) };
+    try {
+      writeSendIntent(paths, attempted);
+    } catch (error) {
+      return refuse("SEND_STATE_UNAVAILABLE", `The Send click outcome could not be recorded (${String(error.message ?? error).slice(0, 120)}); the request may have been sent. Reconcile with the same page and message file; do not resend.`);
+    }
+    if (clicked.error) return unresolvedClick(exec, repoRoot, pageId, message, attempted, focused.url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths);
+    // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
+    // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
+    let sent = reconcileIntent(exec, repoRoot, pageId, message, attempted);
+    const settleBy = Date.now() + confirmAttempts * confirmIntervalMs;
+    for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code) && Date.now() < settleBy; i += 1) {
+      sleep(confirmIntervalMs);
+      sent = reconcileIntent(exec, repoRoot, pageId, message, attempted);
+    }
+    if (!sent.ok && sent.code === "WRONG_PROJECT") {
+      return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the page never settled in a project conversation; it may have been delivered. Inspect the exact page, then reconcile; do not resend."), causeCode: "WRONG_PROJECT", observedUrl: sent.detail };
+    }
     if (!sent.ok) return sent;
-    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
-    return { ...sent, reconciled: false };
+    writeSendIntent(paths, { ...attempted, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}) });
+    return { ...sent, reconciled: false, outsideProject: attempted.outsideProject === true };
   } catch (error) {
     return refuse("SEND_STATE_UNAVAILABLE", `Send state could not be safely read or written; preserve the page and reconcile before any retry. ${String(error.message).slice(0, 200)}`);
   } finally {
@@ -299,18 +699,74 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
   }
 }
 
+/**
+ * A click that reported an error may still have delivered the message. Re-read (never click again) for a bounded
+ * time; only an unconfirmed result is returned, with the evidence that made it ambiguous.
+ */
+function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths) {
+  let sent = reconcileIntent(exec, cwd, pageId, message, intent);
+  for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code); i += 1) {
+    sleep(confirmIntervalMs);
+    sent = reconcileIntent(exec, cwd, pageId, message, intent);
+  }
+  // A failed click gives no proof that this attempt created the conversation. For a first request, a navigated
+  // page showing the same text may be an older conversation in the project, so it is never confirmed here.
+  if (intent.beforeCount === 0 && sent.ok) {
+    // Record the failed click so a later, unrelated reconciliation cannot attribute an older conversation to it.
+    try { writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" }); } catch { /* reported below */ }
+    return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
+  }
+  if (sent.ok) {
+    // The click outcome stays what it was: a confirmed delivery after an errored click is still an errored click.
+    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}), ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
+    return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
+  }
+  // Persist the click outcome whatever happened next: if the page never reconciled, this still records that the send
+  // was ambiguous, so no later reconciliation can attribute an existing conversation to it. It is written before the
+  // evidence below, because a disconnected host or an unrendered prompt must not lose the record.
+  try { writeSendIntent(paths, { ...intent, click: "error", clickError: clicked.code ?? "CLICK_FAILED" }); } catch { /* the state error is reported below */ }
+  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
+  const state = pageState(exec, cwd, pageId, url);
+  const evidence = {
+    clickError: clicked.code ?? "CLICK_FAILED",
+    draftMatchesRequest: draft.ok ? normDraft(draft.text) === normDraft(message) : null,
+    ...(state ? { sendDisabled: state.sendDisabled, loadErrors: state.loadErrors } : {}),
+  };
+  return {
+    ...refuse("SEND_UNCONFIRMED", `Send was clicked but the browser reported ${evidence.clickError}, and the submission could not be confirmed.${evidence.draftMatchesRequest ? " The composer still holds this exact request, which suggests it was not submitted, but that is not proof." : ""} Restore the browser if needed and run review-reconcile with the same page/message file; do not resend.`),
+    causeCode: clicked.code ?? "CLICK_FAILED",
+    pageId,
+    evidence,
+  };
+}
+
+/** Read-only browser identity. On a desktop-bridged host identity and profiles are the desktop's settings. */
+function browserIdentity(exec, cwd) {
+  const r = orca(exec, cwd, ["browser", "identity", "get"]);
+  if (r.error) {
+    return r.code === "desktop_browser_bridge_not_forwarded"
+      ? { controlledBy: "desktop", hint: "Browser identity and profiles are desktop settings (Settings › Browser on the desktop); they cannot be changed from this host." }
+      : { unavailable: true, detail: String(r.error).slice(0, 200) };
+  }
+  return { controlledBy: "host", identity: r.value };
+}
+
 /** Read-only route diagnostics. A local headless warning is not a verdict on a bridged page. */
-export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId, workspace }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const status = orca(exec, repoRoot, ["status"]);
-  const tabs = orca(exec, repoRoot, ["tab", "list", "--worktree", "all"]);
+  const tabs = listTabs(exec, repoRoot);
   const runtime = status.value?.runtime;
   const report = {
     ok: true, cli: process.env.ORCA_CLI_COMMAND || "orca", executionPlatform: process.platform,
     target: status.value?.target ?? null,
     runtime: runtime ? { runtimeId: runtime.runtimeId, appVersion: runtime.appVersion, reachable: runtime.reachable, degradations: runtime.degradations ?? [] } : null,
-    statusError: status.error ?? null, tabListError: tabs.error ?? null,
+    statusError: status.error ?? null, tabListError: tabs.error ?? null, tabListScope: tabs.scope ?? "all",
     tabs: (tabs.value?.tabs ?? []).map((t) => ({ pageId: t.browserPageId, worktreeId: t.worktreeId, url: t.url, profileId: t.profileId, profileLabel: t.profileLabel, loaded: t.loaded, browserHost: t.browserHost ?? null })),
+    capabilities: browserCapabilityReport(status.value),
+    browserIdentity: browserIdentity(exec, repoRoot),
     note: "Tab ownership is not physical browser placement. Browser metadata is self-reported, not device identity. Local backend warnings do not prove a pinned page is unavailable; this is not login/composer readiness or review approval.",
   };
   if (pageId) {
@@ -327,15 +783,55 @@ export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
 }
 
 /** One read of the latest reply. `complete` is true only when the disclaimer ends the text. */
-export function reviewRead({ repoRoot, exec = defaultExec, pageId }) {
-  repoRoot = mainCheckout(exec, repoRoot);
+export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, stateDir }) {
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const found = activeTab(exec, repoRoot, pageId);
   if (!found.ok) return found;
-  if (!isReviewProjectUrl(found.tab.url)) return refuse("WRONG_PROJECT", found.tab.url);
-  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS, found.tab.url);
+  const inProject = isReviewProjectUrl(found.tab.url);
+  if (!inProject && !(outsideProjectAllowed() && isOutsideChatUrl(found.tab.url))) return refuse("WRONG_PROJECT", found.tab.url);
+  // The reply must come from the conversation this page recorded a confirmed send in: another permitted conversation
+  // would answer with a different verdict. Without that record there is nothing to bind the reply to.
+  let intent = null;
+  try { intent = readSendIntent(sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId)); } catch { return refuse("SEND_STATE_UNREADABLE", "The recorded send state could not be read, so this reply cannot be attributed; do not act on it."); }
+  if (!intent || intent.state !== "sent" || typeof intent.sentUrl !== "string") {
+    return refuse("READ_NOT_BOUND", "No confirmed send is recorded for this page, so the conversation cannot be identified; record the chat with the review-record guard before reading a verdict.");
+  }
+  if (!isReviewProjectUrl(intent.sentUrl, { conversation: true }) && !isOutsideChatUrl(intent.sentUrl, { conversation: true })) {
+    return refuse("READ_NOT_BOUND", "The recorded conversation is not a review conversation; refusing to read a verdict from this page.");
+  }
+  if (!sameConversation(intent.sentUrl, found.tab.url, intent.outsideProject === true)) {
+    return refuse("READ_WRONG_CONVERSATION", `This page is at ${found.tab.url}, not the recorded review conversation; a reply here is not that review.`);
+  }
+  // The conversation must still carry the exact request this page recorded as submitted; otherwise the reply belongs to
+  // something else and its verdict cannot be attributed.
+  const entries = messageEntries(exec, repoRoot, pageId, found.tab.url);
+  if (!entries.ok) return entries;
+  const last = entries.entries.at(-1);
+  if (!last || !sameMessage(last.text, intent.messageHash, intent.looseHash)) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The last submitted prompt in this conversation is not the request this page recorded, so its reply cannot be attributed to that request; record the chat that was actually sent.");
+  }
+  if (intent.beforeLastId && last.id && last.id === intent.beforeLastId) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not show a prompt submitted after the recorded baseline; its reply cannot be attributed to this request.");
+  }
+  if (typeof intent.sentLastId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(intent.sentLastId)) {
+    return refuse("READ_NOT_BOUND", "This page has no confirmed prompt identity recorded, so a reply cannot be attributed to its request.");
+  }
+  {
+    const newest = messageEntries(exec, repoRoot, pageId, found.tab.url);
+    if (!newest.ok) return newest;
+    if (newest.entries.at(-1)?.id !== intent.sentLastId) {
+      return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation's newest prompt is not the one this page recorded, so its reply cannot be attributed to that request.");
+    }
+  }
+  const reply = evaluate(exec, repoRoot, pageId, REPLY_JS_FOR(intent.sentLastId), found.tab.url);
   if (!reply.ok) return reply;
   let parsed;
   try { parsed = JSON.parse(reply.text); } catch { return refuse("EVAL_FAILED", "Unreadable page text"); }
+  if (parsed.missing) {
+    return refuse("READ_NOT_THE_RECORDED_REQUEST", "The conversation does not render the prompt this page recorded, so its reply cannot be attributed to that request.");
+  }
   if (parsed.blocked) {
     return refuse("BROWSER_CHALLENGE", "ChatGPT shows a Cloudflare/human check; complete it in the hosting browser, then reconcile the existing request. Do not resend blindly.");
   }
@@ -344,15 +840,15 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId }) {
   const body = parsed.reply.trim();
   const end = body.indexOf(DISCLAIMER);
   const complete = end >= 0;
-  return { ok: true, pageId, complete, text: complete ? body.slice(0, end + DISCLAIMER.length) : body };
+  return { ok: true, pageId, ...(inProject ? {} : { outsideProject: true }), complete, text: complete ? body.slice(0, end + DISCLAIMER.length) : body };
 }
 
 /** Poll until two consecutive complete reads match, or the timeout passes. */
-export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now }) {
+export function reviewWait({ repoRoot, exec = defaultExec, pageId, timeoutMs = 600_000, intervalMs = 10_000, sleep = defaultSleep, now = Date.now, workspace, stateDir }) {
   const deadline = now() + timeoutMs;
   let previous = null;
   for (;;) {
-    const read = reviewRead({ repoRoot, exec, pageId });
+    const read = reviewRead({ repoRoot, exec, pageId, workspace, ...(stateDir ? { stateDir } : {}) });
     if (!read.ok) return read;
     if (read.complete && read.text === previous) return read;
     previous = read.complete ? read.text : null;
@@ -426,15 +922,21 @@ export function reviewDelete({
   pageId,
   firstMessage,
   projectId = reviewProjectId(),
+  workspace,
 }) {
   if (!normMessage(firstMessage)) {
     return refuse("FIRST_MESSAGE_REQUIRED", "Pass the exact first message this flow sent to the chat");
   }
-  repoRoot = mainCheckout(exec, repoRoot);
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  repoRoot = scope.cwd;
   const focused = focus(exec, repoRoot, pageId, projectId);
   if (!focused.ok) return focused;
-  if (!isReviewProjectUrl(focused.url, { conversation: true, projectId })) {
+  if (!focused.outsideProject && !isReviewProjectUrl(focused.url, { conversation: true, projectId })) {
     return refuse("NOT_A_PROJECT_CHAT", focused.url);
+  }
+  if (focused.outsideProject) {
+    return refuse("NOT_A_PROJECT_CHAT", "review-delete only deletes chats in the configured project; delete an outside chat by hand if you must.");
   }
   const deletedConversationId = conversationId(focused.url);
   if (!deletedConversationId) return refuse("NOT_A_PROJECT_CHAT", focused.url);

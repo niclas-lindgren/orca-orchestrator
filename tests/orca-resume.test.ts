@@ -112,9 +112,10 @@ describe("resume report", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   // Real git for the worktree; scripted Orca and GitHub.
-  const world = (opts: { workers?: unknown[]; prs?: unknown[]; ghDown?: boolean } = {}) => {
+  const world = (opts: { workers?: unknown[]; prs?: unknown[]; ghDown?: boolean; ps?: unknown[] | "fail" | "odd" | "hang" } = {}) => {
     const exec = (command: string, args: string[], cwd: string) => {
       const out = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value), stderr: "" });
+      if (command === "orca" && args[0] === "worktree" && args[1] === "ps") return opts.ps === "fail" ? { status: 1, stdout: "", stderr: "ps down" } : opts.ps === "hang" ? { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } } : opts.ps === "odd" ? out({ ok: true, result: { unexpected: true } }) : out({ ok: true, result: { worktrees: opts.ps ?? [] } });
       if (command === "orca" && args[0] === "worktree") return out({ ok: true, result: { worktree: { id: `repo::${args[3].slice(5)}`, path: args[3].slice(5) } } });
       if (command === "orca" && args[1] === "worker-list") return out({ ok: true, result: { workers: opts.workers ?? [] } });
       if (command === "gh") return opts.ghDown ? { status: 1, stdout: "", stderr: "offline" } : out(opts.prs ?? []);
@@ -223,6 +224,32 @@ describe("resume report", () => {
     expect(dead.next[0]).toContain("auto adopt");
     expect(dead.next[1]).toContain("run-use --id run_1");
     expect(dead.next.join("\n")).toContain("Orca next for ctx_1: orca orchestration worker-release --dispatch ctx_1");
+    rmSync(path, { recursive: true, force: true });
+  });
+
+  it("adds Orca's own workspace summary as evidence without prompts, and never lets it change the recommendation", () => {
+    const path = addWorktree();
+    const db = openState(":memory:");
+    const row = { path, workspaceStatus: "in-review", status: "working", linkedPR: 12, liveTerminalCount: 1, unverifiableTerminalCount: 0,
+      agents: [{ agentType: "claude", state: "working", orcaSessionId: "claude_1", hasLivePty: true, updatedAt: 5, prompt: "SECRET PROMPT", toolInput: "SECRET INPUT", lastAssistantMessage: "SECRET MSG" }] };
+    const withPs = report(db, world({ ps: [{ path: "/elsewhere" }, row] }));
+    expect(withPs.nativeWorkspace).toEqual({ workspaceStatus: "in-review", activity: "working", linkedPr: 12, liveTerminalCount: 1, unverifiableTerminalCount: 0,
+      agents: [{ agentType: "claude", state: "working", orcaSessionId: "claude_1", hasLivePty: true, updatedAt: 5 }] });
+    expect(JSON.stringify(withPs)).not.toContain("SECRET");
+    const down = report(db, world({ ps: "fail" }));
+    expect(down.nativeWorkspace).toBeNull();
+    expect(down.nativeWorkspaceError).toContain("ps down");
+    expect(down.errors.join("\n")).not.toContain("worktree ps");
+    expect(down.recommendation).toBe(report(db, world()).recommendation);
+    // A successful call with an unexpected shape is distinguished from a valid empty list, and never an error.
+    const odd = report(db, world({ ps: "odd" }));
+    expect(odd.nativeWorkspace).toBeNull();
+    expect(odd.nativeWorkspaceError).toContain("unexpected shape");
+    expect(odd.errors.join("\n")).not.toContain("worktree ps");
+    expect(report(db, world({ ps: [] })).nativeWorkspaceError).toBeUndefined();
+    const hung = report(db, world({ ps: "hang" }));
+    expect(hung.nativeWorkspaceError).toContain("did not answer");
+    expect(hung.recommendation).toBe(report(db, world()).recommendation);
     rmSync(path, { recursive: true, force: true });
   });
 

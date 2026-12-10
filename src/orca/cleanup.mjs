@@ -24,6 +24,9 @@ export function liveHolders(path) {
 
 const refuse = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
 
+// Native `orca worktree rm` (Orca 1.4.302) refuses tracked/untracked changes but, without --force, stops
+// running Orca terminals instead of refusing, removes unmerged worktrees (keeping the branch), and does not
+// see non-Orca processes. The checks below therefore stay; see docs/native-alternatives.md for the evidence.
 export function cleanupIssue({ repoRoot, issue, exec = defaultExec, holders = liveHolders, exists = existsSync }) {
   const branch = branchFor(issue);
   const resolved = resolveIssueWorktree(repoRoot, issue, exec);

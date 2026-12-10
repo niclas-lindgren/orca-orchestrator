@@ -90,6 +90,10 @@ export function normalizeConfig(raw, { repoRoot = ".", origin = null } = {}) {
   if (config.review !== undefined) {
     str("review.projectId", config.review?.projectId);
     str("review.projectName", config.review?.projectName);
+    if (config.review?.profileId !== undefined) str("review.profileId", config.review.profileId);
+    if (config.review?.allowOutsideProject !== undefined && typeof config.review.allowOutsideProject !== "boolean") {
+      throw new ConfigError("CONFIG_INVALID", "review.allowOutsideProject must be true or false");
+    }
     config.review = Object.freeze({ ...config.review });
   }
   if (!Array.isArray(config.workerInstructions) || config.workerInstructions.some((l) => typeof l !== "string")) {

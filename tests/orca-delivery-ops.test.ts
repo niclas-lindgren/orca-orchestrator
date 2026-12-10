@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeConfig, setActiveConfig } from "../src/config.mjs";
 import { claimIssue, openState } from "../src/auto/state.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "../src/orca/delivery-ops.mjs";
-import { parseArgs } from "../src/orca/cli.mjs";
+import { main, parseArgs } from "../src/orca/cli.mjs";
 
 const T0 = 1_000_000;
 const HEAD = "a".repeat(40);
@@ -40,6 +40,43 @@ describe("typed delivery operations", () => {
     return reviewAuthorize({ db, issue: 5, owner: "o", runId: "r", pr: 5, head, verdict: "APPROVE", reviewerRef: "chat-1", now: T0 + 1 });
   };
   const merge = (db: ReturnType<typeof openState>, w: ReturnType<typeof world>, extra: Record<string, unknown> = {}) => guardedMerge({ repoRoot: root, stateDir: state, db, issue: 5, pr: 5, owner: "o", runId: "r", exec: w.exec, now: T0 + 2, ...extra });
+
+  it("mirrors a confirmed merge into the Orca board as completed, and never on a refused merge", () => {
+    mkdirSync(state, { recursive: true });
+    const db = openState(join(state, "state.db")); claimIssue(db, { issue: 5, owner: "o", runId: "r", now: Date.now() }); prep(db, HEAD); db.close();
+    const w = world();
+    const sets: string[][] = [];
+    const exec = ((c: string, a: string[], cwd: string) => {
+      if (c !== "git" && a[0] === "worktree" && a[1] === "set") { sets.push(a); return { status: 0, stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" }; }
+      if (c === "git" && a[0] === "worktree") return { status: 0, stdout: "worktree /wt/issue-5\nHEAD x\nbranch refs/heads/agent/issue-5\n", stderr: "" };
+      return (w.exec as never as (c: string, a: string[], cwd: string) => unknown)(c, a, cwd);
+    }) as never;
+    const args = ["merge", "--issue", "5", "--pr", "5", "--owner", "o", "--run", "r"];
+    const out = main(args, { repoRoot: root, exec, now: () => Date.now() });
+    expect(out).toMatchObject({ code: 0, result: { ok: true, workspaceMark: { updated: true, status: "completed" } } });
+    expect(sets).toEqual([["worktree", "set", "--worktree", "path:/wt/issue-5", "--workspace-status", "completed", "--json"]]);
+  });
+
+  it("skips the board update when the lease lapsed after the merge, keeping the merge receipt", () => {
+    mkdirSync(state, { recursive: true });
+    const t = Date.now();
+    const db = openState(join(state, "state.db")); claimIssue(db, { issue: 5, owner: "o", runId: "r", now: t }); prep(db, HEAD); db.close();
+    const w = world();
+    const sets: string[][] = [];
+    const exec = ((c: string, a: string[], cwd: string) => {
+      if (c !== "git" && a[0] === "worktree" && a[1] === "set") { sets.push(a); return { status: 0, stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" }; }
+      if (c === "git" && a[0] === "worktree") return { status: 0, stdout: "worktree /wt/issue-5\nHEAD x\nbranch refs/heads/agent/issue-5\n", stderr: "" };
+      return (w.exec as never as (c: string, a: string[], cwd: string) => unknown)(c, a, cwd);
+    }) as never;
+    // A successor takes the lease while the merge call runs: the check before the board write fails.
+    const stealing = ((c: string, a: string[], cwd: string) => {
+      if (c === "gh" && a[0] === "pr" && a[1] === "merge") { const d = openState(join(state, "state.db")); d.prepare("UPDATE runs SET owner = 'successor' WHERE issue = 5").run(); d.close(); }
+      return (exec as never as (c: string, a: string[], cwd: string) => unknown)(c, a, cwd);
+    }) as never;
+    const out = main(["merge", "--issue", "5", "--pr", "5", "--owner", "o", "--run", "r"], { repoRoot: root, exec: stealing, now: () => t + 1000 });
+    expect(out).toMatchObject({ code: 0, result: { ok: true, workspaceMark: { updated: false, code: "LEASE_NOT_HELD" } } });
+    expect(sets).toEqual([]);
+  });
 
   it("merges only the exact verified, review-authorized head with passing required checks, once", () => {
     const db = setup(); const w = world();

@@ -14,7 +14,7 @@ Read [browser routing and interrupted sends](../../orca-flow/references/browser-
 
 ## Cross-worktree page discovery
 
-Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.
+Use `orca tab list --worktree all --json` to discover review tabs across coordinator and worker worktrees; the default list is scoped to the caller's worktree and can omit a worker's page. A desktop-bridged runtime refuses `all` (`desktop_browser_bridge_out_of_scope`); the review adapter then lists only the current workspace, so hand the worker's exact `browserPageId` over and pass `--workspace PATH` (the worktree that owns the page) to each `review-*` command. Match the exact handed-off/recorded `browserPageId` and configured project. Pin every page action with `--page PAGE_ID`; never choose the first active tab from the global list. Visibility does not authorize reusing or deleting unrelated chats, waive review-slot ownership, or replace the durable exact-head review record. Do not bulk-close discovered tabs.
 
 ## Preconditions
 
@@ -40,20 +40,20 @@ A worker may challenge a finding by sending the reviewer concrete source evidenc
 
 ### Review request template
 
-The coordinator fixes this template; a worker fills the blanks and adds nothing else. The request must not steer the verdict (no "this is ready", no asking for approval).
+The coordinator fixes this template; a worker fills the blanks and adds nothing else. The request must not steer the verdict (no "this is ready", no asking for approval). It must not contain the diff or source, or a URL (a link in the composer can disable Send): the reviewer reads the pushed PR, files and CI itself, and a pasted copy can go stale against the head. Pointers suffice. If it reports it cannot read the PR or head, send a targeted follow-up with only the excerpts it names. Its replies are sometimes truncated by the client, so ask for the blocking findings first and the rest in a second message.
 
 ```text
 Independent review of <repo> PR #<n>, issue #<issue>, exact head <40-char SHA>, base <base SHA>.
-Read the actual diff and source and the live issue and every comment. If anything is inaccessible say UNPROVEN.
+Read the pushed PR, its files, CI and the live issue yourself; if anything is inaccessible say UNPROVEN.
 Do not modify GitHub or source.
 
+Focus (pointers, not excerpts): <file paths and one line each on what changed>
+
 Acceptance criteria (verbatim from the live issue): <criteria>
-Protected-domain boundaries and non-goals (verbatim): <list>
+Protected-domain boundaries and non-goals (verbatim): <non-goals, not source>
 
-Worker-reported evidence, NOT independently verified: <commands and counts, including skips, and known gaps>
-
-Report concrete reachable defects with file:line, evidence, the violated contract, an exact fix and confidence,
-separate blocking findings from optional improvements, then give APPROVE or REQUEST_CHANGES for this exact head only.
+Report concrete reachable defects with file:line, an exact fix and confidence, blocking findings first, then optional
+improvements, then APPROVE or REQUEST_CHANGES for this exact head only.
 ```
 
 ## Handoff summary to the coordinator
