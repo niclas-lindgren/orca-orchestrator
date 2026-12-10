@@ -85,7 +85,7 @@ and independently verified merge/policy outcomes.
 ## Interpreting outcomes
 
 - `EVAL_PASS` means all candidate **contract cases** matched expectations.
-  It does not authorize auto-merge or satisfy the current `orca-flow` final-head
+  It does not authorize auto-merge or satisfy the current `orca-fleet` final-head
   review, authority checks, or independent delivery verification.
 - `EVAL_FAIL` means at least one required candidate case failed.
   A candidate is rejected even if the baseline also failed the same case.

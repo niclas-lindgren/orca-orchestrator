@@ -251,7 +251,7 @@ describe("shared bounded learning retrospective", () => {
   });
 
   it("requires both skills to use one automatic contract before teardown with per-issue reporting", () => {
-    for (const skill of ["orca-flow", "orca-fleet"]) {
+    for (const skill of ["orca-fleet"]) {
       const text = readFileSync(new URL(`../skills/${skill}/SKILL.md`, import.meta.url), "utf8");
       expect(text).toContain("references/learning-retrospective.md");
       expect(text).toContain("GUARD auto retrospective --input FILE");
@@ -263,7 +263,7 @@ describe("shared bounded learning retrospective", () => {
     for (const adapter of ["../extensions/orca.ts", "../bin/orca-orchestrator-mcp.mjs"]) {
       expect(readFileSync(new URL(adapter, import.meta.url), "utf8")).toContain('"retrospective"');
     }
-    const contract = readFileSync(new URL("../skills/orca-flow/references/learning-retrospective.md", import.meta.url), "utf8");
+    const contract = readFileSync(new URL("../skills/orca-fleet/references/learning-retrospective.md", import.meta.url), "utf8");
     for (const term of ["coordinator-attested", "CANDIDATE_ONLY", "INSUFFICIENT_EVIDENCE", "resumable pause", "does **not**", "#16", "no actionable lesson"])
       expect(contract).toContain(term);
   });

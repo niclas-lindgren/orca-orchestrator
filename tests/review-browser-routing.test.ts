@@ -254,12 +254,12 @@ describe("installed guard and skill delivery", () => {
   });
 
   it("routes both coordinators through browser recovery without weakening acceptance", () => {
-    for (const path of ["skills/orca-flow/SKILL.md", "skills/orca-fleet/SKILL.md", "skills/orca-fleet/references/delegated-review.md"]) {
+    for (const path of ["skills/orca-fleet/SKILL.md", "skills/orca-fleet/references/delegated-review.md"]) {
       const source = readFileSync(join(__dirname, "..", path), "utf8");
-      expect(source).toContain("references/browser-review.md");
+      expect(source).toMatch(/browser-review\.md/);
       expect(source).toContain("review-reconcile");
     }
-    const protocol = readFileSync(join(__dirname, "..", "skills/orca-flow/references/browser-review.md"), "utf8");
+    const protocol = readFileSync(join(__dirname, "..", "skills/orca-fleet/references/browser-review.md"), "utf8");
     for (const rule of ["Locks do not expire on timeout", "virtualized/truncated history", "not generation completion", "does not release a shared browser slot", "live lease", "exact-head gates"]) {
       expect(protocol).toContain(rule);
     }

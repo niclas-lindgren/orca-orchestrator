@@ -57,8 +57,8 @@ describe("Pi package", () => {
   it("loads the Pi-only model seam and routes provider failures to one canonical reference", () => {
     expect(extension).toContain('registerModelControl(pi)');
     expect(pkg.files).toContain("src");
-    const flow = readFileSync(join(root, "skills/orca-flow/SKILL.md"), "utf8");
-    const reference = readFileSync(join(root, "skills/orca-flow/references/model-control.md"), "utf8");
+    const flow = readFileSync(join(root, "skills/orca-fleet/SKILL.md"), "utf8");
+    const reference = readFileSync(join(root, "skills/orca-fleet/references/model-control.md"), "utf8");
     expect(flow).toContain("references/model-control.md");
     expect(reference).toContain("If native Orca provides dispatch-addressed live Pi model control, use it.");
     expect(reference).toContain("There is no default provider order");

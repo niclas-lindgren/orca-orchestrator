@@ -4,13 +4,13 @@ By default the fleet coordinator reads each PR, opens the fresh review chat, rel
 
 Use it only when the coordinator chose it for the whole fleet before launching workers. A worker never opts itself in. If any precondition below fails, fall back to the default coordinator-reviewed path; do not improvise.
 
-Follow [worker continuation and wait ownership](../../orca-flow/references/worker-continuation.md). Service review-slot questions before waiting for final worker completion; an implementation-complete worker can still be blocked on your review authorization or slot grant. Finish or safely suspend the current exchange and confirm release before waiting on unrelated decisions or allowing another holder. Never infer release from a timeout or checkpoint.
+Follow [worker continuation and wait ownership](./worker-continuation.md). Service review-slot questions before waiting for final worker completion; an implementation-complete worker can still be blocked on your review authorization or slot grant. Finish or safely suspend the current exchange and confirm release before waiting on unrelated decisions or allowing another holder. Never infer release from a timeout or checkpoint.
 
 ## What stays with the coordinator
 
 The coordinator alone owns: the lease (`claim`, `renew`, `adopt`, `release`), protected-domain authority (`auth-check`, `founder-resume`), CI, `verify-head`, the merge, unbinding and cleanup, and the decision to accept a verdict. A worker's report is a claim, not approval. Delegation moves the review *iterations*, never the *decision*.
 
-Read [browser routing and interrupted sends](../../orca-flow/references/browser-review.md). On host loss or ambiguous Send, retain the exact page/request and report the blocker; use `review-reconcile` rather than resubmitting. Read-only reconciliation is not release of the browser slot or review approval. A confirmed send still needs successful `review-record` before waiting or acceptance.
+Read [browser routing and interrupted sends](./browser-review.md). On host loss or ambiguous Send, retain the exact page/request and report the blocker; use `review-reconcile` rather than resubmitting. Read-only reconciliation is not release of the browser slot or review approval. A confirmed send still needs successful `review-record` before waiting or acceptance.
 
 ## Cross-worktree page discovery
 

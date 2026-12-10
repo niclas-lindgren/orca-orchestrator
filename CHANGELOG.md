@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-10
+
+- **Removed the `orca-flow` skill; `orca-fleet` is now the single delivery skill.** One issue is a wave of one, with every guard unchanged (claim, authority, fresh exact-head review, `verify-head`, `--match-head-commit` merge, cleanup). `orca-flow` was not invoked by name by any consumer. The flow-only procedures moved into `orca-fleet/SKILL.md`: the worker-harness section (anchor `#worker-harness`), the take-over recommendations (`ATTACH_LIVE_WORKER`, `WORKER_COMPLETED`, `RESTART_WORKER_ON_SAME_TASK`, `LAUNCH_WORKER_IN_EXISTING_WORKTREE`, `RECREATE_WORKTREE_FOR_BRANCH`, `CLEANUP`), the operator fix-request routing, `orca supervise` renewal, founder-resume and fail-closed wording.
+- The shared references (hard rules, worker environment/continuation, learning retrospective, browser review, resuming workers, harness migration, model control) moved from `skills/orca-flow/references/` to `skills/orca-fleet/references/`. Guard messages (`resume-report`) and the worker-continuation loader in `src/orca/adapter.mjs` point at the new paths.
+- Consumers who installed the skills by copy keep a stale `orca-flow` directory: `install-skills` copies shipped skills but does not remove ones no longer shipped. Delete `.agents/skills/orca-flow` by hand; it is no longer maintained.
+- Native-first check: this removes skill text only and adds no guard. Native Orca still owns run/task/worker/worktree lifecycle; all lease, authority, exact-head review and cleanup safeguards the flow skill described are retained in `orca-fleet`.
+
 ## 0.5.23 - 2026-12-10
 
 - Add non-blocking coordinator rules for fleet mode to `orca-fleet` skill and `delegated-review.md`. The coordinator now sends the review request, records the chat, and ends its turn instead of blocking on `review-wait`/`review-read`. It runs a single non-blocking `review-read` only on wake-up or before the next merge step. `REPLY_TIMEOUT` means "check again later", not "retry now". Documented `LEASE_LOST` handling (adopt with new run ID), follow-up dispatch binding procedure (prove terminal, unbind exactly, bind new provisional request), and the requirement that worker briefs mandate a clean, committed tree before handoff to prevent `DIRTY_WORKTREE` blocking `repair-record`.

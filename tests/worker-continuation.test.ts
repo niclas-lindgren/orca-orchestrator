@@ -5,17 +5,16 @@ import { describe, expect, it } from "vitest";
 import { buildTaskSpec, buildDispatchPlan } from "../src/orca/adapter.mjs";
 
 const root = resolve(__dirname, "..");
-const protocolPath = "skills/orca-flow/references/worker-continuation.md";
+const protocolPath = "skills/orca-fleet/references/worker-continuation.md";
 const protocol = readFileSync(join(root, protocolPath), "utf8").trim();
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 describe("worker continuation delivery", () => {
   it.each([
-    "skills/orca-flow/SKILL.md",
     "skills/orca-fleet/SKILL.md",
-    "skills/orca-flow/references/resuming-workers.md",
-    "skills/orca-flow/references/harness-migration.md",
-    "skills/orca-flow/references/model-control.md",
+    "skills/orca-fleet/references/resuming-workers.md",
+    "skills/orca-fleet/references/harness-migration.md",
+    "skills/orca-fleet/references/model-control.md",
     "skills/orca-fleet/references/delegated-review.md",
   ])("%s links to the shared, shipped protocol", (path) => {
     const links = [...read(path).matchAll(/\]\(([^)\s]*worker-continuation\.md)\)/g)];
@@ -40,7 +39,7 @@ describe("worker continuation delivery", () => {
     const plan = buildDispatchPlan({ issue: 7, title: "Continue", owner: "owner", runId: "run", repoRoot: "/repo", stateDir: "/state", retryOf: { taskId: "task", dispatchId: "old" } });
     expect(plan.commands.workerStart).toEqual(expect.arrayContaining(["--task", "task", "--retry-of", "old"]));
     expect(plan.commands.workerStart).not.toContain("--spec");
-    expect(read("skills/orca-flow/references/resuming-workers.md")).toContain("Include its protocol in the native continuation handoff even when the retained Task spec predates it");
+    expect(read("skills/orca-fleet/references/resuming-workers.md")).toContain("Include its protocol in the native continuation handoff even when the retained Task spec predates it");
   });
 });
 

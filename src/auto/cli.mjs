@@ -1,7 +1,7 @@
 // Coordination entry points for the in-session delivery skills (#962, #991):
 // claim, renew, release, recover, pause, resume, auth-check, founder-resume,
 // repair-record, repair-status, handover, adopt, review-record, review-forget, status.
-// `orca-flow` (run from Claude Code via /goal or Pi via /skill:orca-flow) owns
+// `orca-fleet` (run from Claude Code via /goal or Pi via /skill:orca-fleet) owns
 // the implementation, review and merge; this CLI only holds the shared issue
 // lease, native-worker binding, product-authority gate and repair ledger. Every
 // command prints one JSON document and starts no worker.
@@ -158,7 +158,7 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       return { code: 0, result: { ok: true, recovered: recoverExpired(db, { now }) } };
     }
     if (command === "founder-resume") {
-      // Called by orca-flow only after the user explicitly approves the latest
+      // Called by orca-fleet only after the user explicitly approves the latest
       // founder decision request in this active session.
       const unknown = Object.keys(flags).filter((k) => !["issue", "owner", "run", "ttl-min"].includes(k));
       if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };

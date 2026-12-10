@@ -16,7 +16,7 @@ describe("single-source skill discovery", () => {
   it("ignores Orca-generated stubs without ignoring canonical shipped skills", () => {
     const ignored = execFileSync("git", ["check-ignore", "--no-index", "--stdin"], {
       cwd: root, encoding: "utf8",
-      input: ".agents/skills/orca-cli/SKILL.md\nskills/orca-flow/SKILL.md\n",
+      input: ".agents/skills/orca-cli/SKILL.md\nskills/orca-fleet/SKILL.md\n",
     }).trim().split("\n");
     expect(ignored).toEqual([".agents/skills/orca-cli/SKILL.md"]);
   });

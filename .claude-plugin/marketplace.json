@@ -8,7 +8,7 @@
     {
       "name": "orca-orchestrator",
       "source": "./",
-      "description": "Shared orca-flow and orca-fleet workflows"
+      "description": "Shared orca-fleet workflow (one issue or a wave of up to three)"
     }
   ]
 }

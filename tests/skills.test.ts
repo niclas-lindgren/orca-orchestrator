@@ -6,17 +6,15 @@ import { describe, expect, it } from "vitest";
 
 const root = join(__dirname, "..");
 const read = (name: string) => readFileSync(join(root, "skills", name, "SKILL.md"), "utf8");
-const flow = read("orca-flow");
 const fleet = read("orca-fleet");
-const harnessMigration = () => readFileSync(join(root, "skills", "orca-flow", "references", "harness-migration.md"), "utf8");
+const harnessMigration = () => readFileSync(join(root, "skills", "orca-fleet", "references", "harness-migration.md"), "utf8");
 
 describe("skill front matter", () => {
-  it.each(["orca-flow", "orca-fleet"])("%s has a portable name matching its directory", (name) => {
+  it.each(["orca-fleet"])("%s has a portable name matching its directory", (name) => {
     expect(read(name)).toMatch(new RegExp(`^---\\nname: ${name}\\ndescription: .+\\n---`));
   });
 
   it.each([
-    ["orca-flow", flow],
     ["orca-fleet", fleet],
   ])("%s names no specific repository, project or product", (_name, text) => {
     expect(text).not.toMatch(/hockey|campsty|camping|region-viken|niclas-lindgren\/(?!orca)|RVV|season/i);
@@ -25,7 +23,6 @@ describe("skill front matter", () => {
 
 describe("native Orca boundary", () => {
   it.each([
-    ["orca-flow", flow],
     ["orca-fleet", fleet],
   ])("%s loads the native contract and bans repository wrappers", (_name, text) => {
     expect(text).toContain("skills get orchestration --full");
@@ -35,20 +32,20 @@ describe("native Orca boundary", () => {
   });
 
   it("requires the Pi worker harness independently of the model choice", () => {
-    expect(flow).toContain("## Worker harness");
-    expect(flow).toMatch(/Every worker launch and retry uses the Pi harness/);
-    expect(flow).toMatch(/Pi is unavailable.*stop and report/);
-    expect(flow).toMatch(/Quota or provider failures.*do not authorize a harness switch/);
-    expect(flow).toMatch(/--model.*exact ID from/);
-    expect(fleet).toContain("../orca-flow/SKILL.md#worker-harness");
-    for (const text of [flow, fleet]) {
+    expect(fleet).toContain("## Worker harness");
+    expect(fleet).toMatch(/Every worker launch and retry uses the Pi harness/);
+    expect(fleet).toMatch(/Pi is unavailable.*stop and report/);
+    expect(fleet).toMatch(/Quota or provider failures.*do not authorize a harness switch/);
+    expect(fleet).toMatch(/--model.*exact ID from/);
+    expect(fleet).toContain("(#worker-harness)");
+    for (const text of [fleet]) {
       expect(text).toContain("--agent pi");
       expect(text).not.toMatch(/--agent (?:"?\$AGENT"?|AGENT|<agent>|claude|codex)/);
     }
   });
 
   it("routes in-flight harness changes to one shared migration procedure", () => {
-    expect(flow).toContain("references/harness-migration.md");
+    expect(fleet).toContain("references/harness-migration.md");
     const migration = harnessMigration();
     expect(migration).toContain("references/recovery-and-cleanup.md");
     expect(migration).toMatch(/does not transfer.*conversation history/i);
@@ -80,10 +77,10 @@ describe("native Orca boundary", () => {
   });
 
   it("uses native worktree lifecycle in the single flow", () => {
-    expect(flow).toMatch(/worktree create/);
-    expect(flow).toMatch(/--branch "agent\/issue-\$ISSUE"/);
-    expect(flow).toMatch(/worktree rm --delete-branch/);
-    expect(flow).toMatch(/Never use raw `git worktree remove`, `git branch -D`/);
+    expect(fleet).toMatch(/worktree create/);
+    expect(fleet).toMatch(/--branch "agent\/issue-\$ISSUE"/);
+    expect(fleet).toMatch(/worktree rm --delete-branch/);
+    expect(fleet).toMatch(/Never use raw `git worktree remove`, `git branch -D`/);
   });
 
   it("uses native run, task, worker and retry lifecycle in the fleet", () => {
@@ -98,10 +95,10 @@ describe("native Orca boundary", () => {
 });
 
 describe("hard rules for weaker coordinator models", () => {
-  const rules = readFileSync(join(root, "skills", "orca-flow", "references", "hard-rules.md"), "utf8");
+  const rules = readFileSync(join(root, "skills", "orca-fleet", "references", "hard-rules.md"), "utf8");
 
   it("puts the same short non-negotiable rules at the top of both skills", () => {
-    for (const text of [flow, fleet]) {
+    for (const text of [fleet]) {
       const head = text.indexOf("**Hard rules for launching and recovering workers**");
       expect(head).toBeGreaterThan(-1);
       // Before any procedure section, so a model reads them first.
@@ -131,21 +128,21 @@ describe("hard rules for weaker coordinator models", () => {
     expect(launch.indexOf("launch-check")).toBeLessThan(launch.indexOf("orchestration worker-start"));
     expect(fleet).toContain("Each issue in the wave must have a **different** worktree");
     expect(fleet).toContain("WORKTREE_IN_USE");
-    expect(readFileSync(join(root, "skills", "orca-flow", "references", "resuming-workers.md"), "utf8")).toContain("launch-check");
+    expect(readFileSync(join(root, "skills", "orca-fleet", "references", "resuming-workers.md"), "utf8")).toContain("launch-check");
   });
 });
 
 describe("worker-only resumption", () => {
-  const resume = readFileSync(join(root, "skills", "orca-flow", "references", "resuming-workers.md"), "utf8");
+  const resume = readFileSync(join(root, "skills", "orca-fleet", "references", "resuming-workers.md"), "utf8");
 
   it("routes both skills through a confirmed launch rather than setup or coordinator implementation", () => {
-    for (const text of [flow, fleet]) {
+    for (const text of [fleet]) {
       expect(text).toContain("references/resuming-workers.md");
       expect(text).toContain("Never report work resumed until worker readiness, the final guard binding and the continuation handoff are confirmed");
       expect(text).toContain("If launch is blocked, stop and report; do not take over implementation");
     }
-    expect(flow).toContain("Then continue the shared resuming-workers procedure");
-    expect(flow).not.toContain("a single-flow worktree has no dispatch binding");
+    expect(fleet).toContain("Then continue the shared resuming-workers procedure");
+    expect(fleet).not.toContain("a single-flow worktree has no dispatch binding");
     expect(fleet).not.toContain("Apply or dispatch repairs");
     expect(resume).toContain("intermediate step, never a completed resume");
     expect(resume).toContain("Never resume implementation in the coordinator");
@@ -161,10 +158,10 @@ describe("worker-only resumption", () => {
 });
 
 describe("approved model fallback before escalation", () => {
-  const control = readFileSync(join(root, "skills", "orca-flow", "references", "model-control.md"), "utf8");
+  const control = readFileSync(join(root, "skills", "orca-fleet", "references", "model-control.md"), "utf8");
 
   it("requires both coordinators to try existing approval before asking again", () => {
-    for (const text of [flow, fleet]) {
+    for (const text of [fleet]) {
       expect(text).toContain("Before saying a worker is awaiting a fallback choice, attempt the next already-approved model from the coordinator when supported");
       expect(text).toContain("do not ask again for the same valid Run-scoped approval");
     }
@@ -334,15 +331,15 @@ describe("orca-fleet delegated review", () => {
   });
 });
 
-describe("orca-flow safety", () => {
+describe("orca-fleet single-issue safety", () => {
   it("fails preflight before claim when native Orca, adapter, browser or GitHub is unavailable", () => {
-    expect(flow).toMatch(/Fail closed before claiming anything/);
-    expect(flow).toMatch(/Missing adapter, unavailable Orca, missing config, or failed GitHub auth means stop before claim/i);
+    expect(fleet).toMatch(/Fail closed before claiming anything/);
+    expect(fleet).toMatch(/missing adapter.*GitHub failure.*claim nothing and stop before claim/i);
   });
 
   it("discovers worker review tabs globally without broadening ownership or cleanup", () => {
     const delegated = readFileSync(join(root, "skills", "orca-fleet", "references", "delegated-review.md"), "utf8");
-    for (const text of [flow, delegated]) {
+    for (const text of [fleet, delegated]) {
       expect(text).toContain("orca tab list --worktree all --json");
       expect(text).toContain("unrelated chats");
       expect(text).toContain("exact");
@@ -352,7 +349,7 @@ describe("orca-flow safety", () => {
   });
 
   it("proves browser review with review-check and does not infer it from Orca status flags", () => {
-    for (const text of [flow, fleet]) {
+    for (const text of [fleet]) {
       expect(text).toContain("GUARD orca review-check");
       expect(text).toMatch(/desktopWindowStatus/);
       expect(text).toMatch(/not available from an SSH|unavailable from an SSH/i);
@@ -360,45 +357,45 @@ describe("orca-flow safety", () => {
   });
 
   it("creates worktrees with --name and never with --retry-launch", () => {
-    for (const text of [flow, fleet]) {
+    for (const text of [fleet]) {
       expect(text).toMatch(/worktree create[\s\S]{0,120}--name "agent-issue-\$ISSUE"/);
       expect(text).not.toMatch(/--retry-launch "\$WORKTREE_REQUEST"/);
     }
   });
 
   it("keeps leases alive and stops mutation on lease loss", () => {
-    expect(flow).toContain("GUARD auto claim");
-    expect(flow).toContain("GUARD auto renew");
-    expect(flow).toMatch(/every 10 minutes/);
-    expect(flow).toMatch(/Lease loss stops all mutation immediately/);
+    expect(fleet).toContain("GUARD auto claim");
+    expect(fleet).toContain("GUARD auto renew");
+    expect(fleet).toMatch(/every 10 minutes/);
+    expect(fleet).toMatch(/Lease loss stops all mutation immediately/);
   });
 
   it("requires authority before implementation and merge", () => {
-    expect(flow).toContain("GUARD auto auth-check");
-    expect(flow).toContain("--phase plan");
-    expect(flow).toContain("--phase merge --pr PR");
-    expect(flow).toContain("founder-resume");
-    expect(flow).toMatch(/silence as approval/);
+    expect(fleet).toContain("GUARD auto auth-check");
+    expect(fleet).toContain("--phase plan");
+    expect(fleet).toContain("--phase merge --pr PR");
+    expect(fleet).toContain("founder-resume");
+    expect(fleet).toMatch(/silence as approval/);
   });
 
   it("requires fresh review of each exact head and records repairs", () => {
-    for (const command of ["review-open", "review-send", "review-wait", "review-read", "repair-record"]) expect(flow).toContain(command);
-    expect(flow).toMatch(/new review chat.*new head/i);
-    expect(flow).toMatch(/Silence, timeout, stale SHA, or ambiguous output is not approval/);
+    for (const command of ["review-open", "review-send", "review-wait", "review-read", "repair-record"]) expect(fleet).toContain(command);
+    expect(fleet).toMatch(/new review chat.*new head/i);
+    expect(fleet).toMatch(/Silence, timeout, stale SHA, or ambiguous output is not approval/);
   });
 
   it("places exact-head verification after review and CI", () => {
-    const review = flow.indexOf("## Fresh independent review");
-    const verify = flow.indexOf("GUARD orca verify-head");
+    const review = fleet.indexOf("## Serialized review, repair, and merge");
+    const verify = fleet.indexOf("GUARD orca verify-head");
     expect(review).toBeGreaterThan(-1);
     expect(verify).toBeGreaterThan(review);
-    expect(flow).toContain("--match-head-commit");
-    expect(flow).toMatch(/head changes after verification, verify again/i);
+    expect(fleet).toContain("--match-head-commit");
+    expect(fleet).toMatch(/head changes after verification, verify again/i);
   });
 
   it("deletes only chats created by the run", () => {
-    expect(flow).toMatch(/review-delete --page PAGE --message-file FILE/);
-    expect(flow).toMatch(/mismatch must refuse deletion/i);
+    expect(fleet).toMatch(/review-delete --page PAGE --message-file FILE/);
+    expect(fleet).toMatch(/mismatch must refuse deletion/i);
   });
 });
 
@@ -482,8 +479,7 @@ describe("agent package distribution", () => {
 
   it("uses only native commands and flags that exist", () => {
     const fleet = read("orca-fleet");
-    const flow = read("orca-flow");
-    for (const text of [fleet, flow]) {
+        for (const text of [fleet]) {
       // `orca runtime status` was never a command; readiness is `orca status --json`.
       expect(text).not.toContain('"$ORCA" runtime status');
     }
@@ -500,12 +496,12 @@ describe("agent package distribution", () => {
 });
 
 describe("operator fix requests route to the worker", () => {
-  const flow = readFileSync(join(root, "skills", "orca-flow", "SKILL.md"), "utf8");
+  const flow = fleet;
   it("tells the coordinator to brief the existing worker, including an unverifiable one, and never edit itself", () => {
-    expect(flow).toContain("## When the operator asks you to fix an issue or PR that already has a worker");
-    expect(flow).toMatch(/route the fix to the worker/);
-    expect(flow).toMatch(/\*\*every\*\* dispatch on that Task and worktree/);
-    expect(flow).toMatch(/including `liveness: unverifiable`/);
-    expect(flow).toMatch(/Do not edit, start a duplicate or bypass `launch-check`/);
+    expect(fleet).toContain("## When the operator asks you to fix an issue or PR that already has a worker");
+    expect(fleet).toMatch(/route the fix to the worker/);
+    expect(fleet).toMatch(/\*\*every\*\* dispatch on that Task and worktree/);
+    expect(fleet).toMatch(/including `liveness: unverifiable`/);
+    expect(fleet).toMatch(/Do not edit, start a duplicate or bypass `launch-check`/);
   });
 });

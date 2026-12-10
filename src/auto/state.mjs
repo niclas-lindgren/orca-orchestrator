@@ -234,7 +234,7 @@ export function approvedAuthorityDomains(db, { issue, runId }) {
 
 // Records the user's in-session approval for the latest founder block and
 // restores the same fenced run's lease. The CLI cannot prove what was said in
-// chat; orca-flow is responsible for invoking this only after explicit approval.
+// chat; orca-fleet is responsible for invoking this only after explicit approval.
 export function resumeFounderPark(db, { issue, owner, runId, ttlMs = DEFAULT_TTL_MS, now = Date.now() }) {
   return immediate(db, () => {
     const current = row(db, issue);

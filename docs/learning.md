@@ -34,7 +34,7 @@ orca-orchestrator learn start --input /tmp/orca-run-start.json
 
 ## Automatic shared retrospective
 
-Flow and fleet now use one [shared retrospective contract](../skills/orca-flow/references/learning-retrospective.md).
+Fleet (one issue or several) now uses one [shared retrospective contract](../skills/orca-fleet/references/learning-retrospective.md).
 The active worker automatically calls `GUARD auto retrospective --input FILE` at implementation
 handoff with a **pending** outcome. The coordinator calls the same operation after verifying each
 terminal issue outcome, before evidence teardown. No operator learning command or separate

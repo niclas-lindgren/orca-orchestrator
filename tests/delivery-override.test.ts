@@ -141,7 +141,7 @@ describe("operator delivery exception planning", () => {
 
   it("makes the same narrow exception discoverable from both skills and repository policy", async () => {
     const { readFileSync } = await import("node:fs");
-    for (const skill of ["orca-flow", "orca-fleet"]) {
+    for (const skill of ["orca-fleet"]) {
       const text = readFileSync(new URL(`../skills/${skill}/SKILL.md`, import.meta.url), "utf8");
       expect(text).toContain("../../docs/delivery-overrides.md");
       expect(text).toContain("A generated plan is not authorization");

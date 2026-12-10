@@ -51,7 +51,7 @@ Maintainers bump the package version for shipped extension, guard, skill and con
 
 The package contributes:
 
-- `orca-flow` and `orca-fleet` skills;
+- `orca-fleet` skill (one issue or a wave of up to three);
 - `orca_guard`, the allowlisted repository guard adapter;
 - `orca_status` and `/orca-status` for read-only inspection.
 
@@ -137,7 +137,7 @@ Migration fails closed: do not claim work if native Orca or the installed guard 
 
 ## Skill discovery and collisions
 
-This package owns only `orca-flow`, `orca-fleet` and `orca-improve`, in `skills/`.
+This package owns only `orca-fleet`, `orca-improve` and `orca-pilot`, in `skills/`.
 Orca owns native discovery stubs such as `orca-cli`, `orchestration`, `orca-linear`,
 `orca-jira` and `orca-plugin-authoring`. Let Orca install those globally and load their
 version-matched guides from the selected Orca executable; do not commit copies to

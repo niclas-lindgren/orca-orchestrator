@@ -58,24 +58,23 @@ an automatic merge authority. See [docs/evaluation.md](docs/evaluation.md).
 `orca_status`, `/orca-status [issue]`, and the narrow Pi-only `orca_worker_model` control seam with
 `/orca-model-policy`. Live selection uses native Orca assignment/custody and Pi's public setter,
 with user-approved Run-scoped order, settled-only switching and persisted reconciliation receipts;
-it adds no lifecycle or retry engine. See [live model selection](skills/orca-flow/references/model-control.md)
+it adds no lifecycle or retry engine. See [live model selection](skills/orca-fleet/references/model-control.md)
 for setup, local-only/security limits and acknowledgment semantics. `.mcp.json` starts the dependency-free Claude adapter in
 `bin/orca-orchestrator-mcp.mjs`. Both load commands from the installed package rather than the
 consumer checkout. The same package also loads the canonical skills below.
 
 | Skill | Use |
 |---|---|
-| `orca-flow` | One session takes one issue from the default branch to a squash-merged PR, with a fresh-context ChatGPT review in between. |
-| `orca-fleet` | One coordinating session launches several independent issues in parallel as child worktrees, then reviews and merges them one at a time. |
+| `orca-fleet` | One coordinating session takes one issue, or launches up to three independent issues in parallel as child worktrees, through guarded fresh-context ChatGPT review and exact-head squash-merge, one issue at a time. Also resumes or repairs an issue that already has a worker. |
 
-**Browser review reliability**: [routing and interrupted sends](skills/orca-flow/references/browser-review.md); [headless host / server update troubleshooting](docs/troubleshooting.md)
+**Browser review reliability**: [routing and interrupted sends](skills/orca-fleet/references/browser-review.md); [headless host / server update troubleshooting](docs/troubleshooting.md)
 explains Ubuntu-runtime versus desktop-hosted pages. `review-diagnostics [--page PAGE_ID]` reports
 runtime/tab/browser evidence without changing tabs. Exact-URL guards pin sensitive operations;
 hash-only send intents and `review-reconcile --page PAGE_ID --message-file FILE` prevent blind
 resubmission after disconnection. Existing review, lease and exact-head gates remain mandatory.
 
 **Worker continuation**: flow, fleet and generated worker briefs share a
-[checkpoint-and-wait protocol](skills/orca-flow/references/worker-continuation.md).
+[checkpoint-and-wait protocol](skills/orca-fleet/references/worker-continuation.md).
 An existing designated `TASK.md`, when present, preserves progress, validation evidence and the
 next actor for each blocker; native messaging remains the notification path. Coordinators service
 questions and shared-resource requests before waiting for completion. Fresh sessions reconcile
@@ -121,7 +120,7 @@ See [AGENTS.md](AGENTS.md) for the required release checklist and publication bo
 
 ## Learning pilot
 
-Flow and fleet automatically invoke the same [bounded retrospective](skills/orca-flow/references/learning-retrospective.md)
+Fleet (including a wave of one) automatically invokes the same [bounded retrospective](skills/orca-fleet/references/learning-retrospective.md)
 at implementation handoff (pending), then once per verified terminal issue before evidence teardown.
 `GUARD auto retrospective` stages durable retry evidence, records terminal observations idempotently
 and returns local recurrence/proposal-only analysis without asking the operator to run learning.

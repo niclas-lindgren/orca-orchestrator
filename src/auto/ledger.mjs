@@ -3,7 +3,7 @@
 // and a head with no new commit has no new review, so it cannot be promoted.
 // These counts are separate from the headless controller's (state.mjs
 // repair_findings), which the default skill path does not use. `campsty-auto` and
-// `orca-flow` run in a Claude or Pi conversation that can be reset or handed
+// `orca-fleet` run in a Claude or Pi conversation that can be reset or handed
 // over, so "two repairs per finding" cannot live in that conversation. Before
 // each repair the session records the findings it is about to fix against the
 // exact reviewed head; the answer says whether the repair is allowed.

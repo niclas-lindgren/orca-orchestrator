@@ -4,7 +4,7 @@
 // Orca orchestration calls and the self-contained Task spec for one issue, and
 // starts no loop, schedule or controller. The issue lease and worktree stay with
 // the auto CLI as the compatibility guard; review, merge and issue
-// closure stay with the coordinating session running `orca-flow`.
+// closure stay with the coordinating session running `orca-fleet`.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { branchFor, worktreePathFor } from "../auto/worktrees.mjs";
 import { resumePreface } from "./resume.mjs";
 
 // Ship one canonical protocol in both skill delivery and self-contained native Task specs.
-const WORKER_CONTINUATION = readFileSync(new URL("../../skills/orca-flow/references/worker-continuation.md", import.meta.url), "utf8").trim();
+const WORKER_CONTINUATION = readFileSync(new URL("../../skills/orca-fleet/references/worker-continuation.md", import.meta.url), "utf8").trim();
 
 const TERMINAL_STATES = ["COMPLETE", "PARKED", "FAILED"];
 const PERMITTED_AUTHORITY = ["CLEAR", "FOUNDER_APPROVED"];
