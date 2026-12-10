@@ -46,7 +46,8 @@ falls back to `--worktree current` (the workspace for the adapter's working dire
 
 - A coordinator cannot discover a worker's review tab from another worktree. Pass the exact recorded
   `PAGE_ID` and name the owning workspace with `--workspace PATH` (any `review-*` command; a worktree of this
-  repository). Orca resolves the bridge's tab scope from the working directory of the CLI call, so the adapter
+  repository, as its canonical worktree root; nested, missing, relative or other-repository paths are refused
+  before any browser call). Orca resolves the bridge's tab scope from the working directory of the CLI call, so the adapter
   runs its browser calls there while guard state stays with the main checkout. Without it you get
   `PAGE_NOT_FOUND`. Cross-worktree discovery through a real bridge is covered by mocks only, not yet
   exercised live.

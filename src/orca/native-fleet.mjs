@@ -8,16 +8,20 @@ const MAX_AGENTS = 10;
 export const isWorktreeRows = (rows) => Array.isArray(rows);
 
 export function nativeWorkspaceView(rows, worktreePath) {
-  const row = (Array.isArray(rows) ? rows : []).find((w) => w?.path === worktreePath);
+  const row = (Array.isArray(rows) ? rows : []).find((w) => w && typeof w === "object" && w.path === worktreePath);
   if (!row) return null;
+  // Informational data: a field of the wrong type becomes null, never an exception and never a decision input.
+  const str = (v) => (typeof v === "string" ? v : null);
+  const int = (v) => (Number.isSafeInteger(v) ? v : null);
+  const linked = Array.isArray(row.linkedItems) ? row.linkedItems.find((i) => i?.type === "pr")?.number : undefined;
   return {
-    workspaceStatus: row.workspaceStatus ?? null,
-    activity: row.status ?? null,
-    linkedPr: row.linkedPR ?? row.linkedItems?.find?.((i) => i?.type === "pr")?.number ?? null,
-    liveTerminalCount: row.liveTerminalCount ?? null,
-    unverifiableTerminalCount: row.unverifiableTerminalCount ?? null,
-    agents: (Array.isArray(row.agents) ? row.agents : []).slice(0, MAX_AGENTS).map((a) => ({
-      agentType: a.agentType ?? null, state: a.state ?? null, orcaSessionId: a.orcaSessionId ?? null, hasLivePty: a.hasLivePty ?? null, updatedAt: a.updatedAt ?? null,
+    workspaceStatus: str(row.workspaceStatus),
+    activity: str(row.status),
+    linkedPr: int(row.linkedPR) ?? int(linked),
+    liveTerminalCount: int(row.liveTerminalCount),
+    unverifiableTerminalCount: int(row.unverifiableTerminalCount),
+    agents: (Array.isArray(row.agents) ? row.agents : []).filter((a) => a && typeof a === "object").slice(0, MAX_AGENTS).map((a) => ({
+      agentType: str(a.agentType), state: str(a.state), orcaSessionId: str(a.orcaSessionId), hasLivePty: typeof a.hasLivePty === "boolean" ? a.hasLivePty : null, updatedAt: int(a.updatedAt),
     })),
   };
 }

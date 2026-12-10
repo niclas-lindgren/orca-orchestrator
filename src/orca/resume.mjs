@@ -9,10 +9,10 @@ import { branchFor, resolveIssueWorktree } from "../auto/worktrees.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { classifyWorker, nativeNext, workerIsIn } from "./workers.mjs";
 import { isWorktreeRows, nativeWorkspaceView } from "./native-fleet.mjs";
-import { NATIVE_CALL_TIMEOUT_MS, timedOut } from "./workspace-mark.mjs";
+import { boundedExec, NATIVE_CALL_TIMEOUT_MS, timedOut } from "./workspace-mark.mjs";
 
 /** @type {(command: string, args: string[], cwd: string, options?: { timeoutMs?: number }) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = (command, args, cwd, options) => spawnSync(command, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
+const defaultExec = boundedExec;
 
 const MAX_LIST = 10;
 
@@ -107,7 +107,7 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
       let rows;
       try { rows = JSON.parse(raw.stdout)?.result?.worktrees; } catch { rows = undefined; }
       if (!isWorktreeRows(rows)) nativeWorkspaceError = "orca worktree ps returned an unexpected shape (no worktrees array); this Orca version may differ";
-      else nativeWorkspace = nativeWorkspaceView(rows, worktree.path);
+      else { try { nativeWorkspace = nativeWorkspaceView(rows, worktree.path); } catch { nativeWorkspaceError = "orca worktree ps rows could not be read"; } }
     }
   }
 

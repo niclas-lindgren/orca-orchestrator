@@ -129,6 +129,15 @@ describe("Orca coordinator verify-head", () => {
     let reads = 0;
     const lost = main(args, { repoRoot: "/repo", exec, ownsLease: () => reads++ < 2 });
     expect(lost).toMatchObject({ code: 0, result: { ok: true, head: HEAD, workspaceMark: { updated: false, code: "LEASE_NOT_HELD" } } });
+    // The lease can also change during worktree discovery; the second check still blocks the write.
+    let checks = 0;
+    const lostLate: Exec = (command, a, cwd) => {
+      if (command !== "git" && a[0] === "worktree" && a[1] === "set") { checks += 100; return reply(JSON.stringify({ ok: true, result: {} })); }
+      return f.exec(command, a, cwd);
+    };
+    const late = main(args, { repoRoot: "/repo", exec: lostLate, ownsLease: () => checks++ < 2 });
+    expect(late).toMatchObject({ code: 0, result: { ok: true, workspaceMark: { updated: false, code: "LEASE_NOT_HELD" } } });
+    expect(checks).toBeLessThan(100);
     // A hung native call reports a timeout and the guard receipt is unchanged.
     const hung: Exec = (command, a, cwd) => (command !== "git" && a[0] === "worktree" && a[1] === "set" ? ({ status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" }, signal: "SIGTERM" } as never) : f.exec(command, a, cwd));
     expect(main(args, { repoRoot: "/repo", exec: hung, ownsLease: () => true })).toMatchObject({ code: 0, result: { ok: true, head: HEAD, workspaceMark: { updated: false, code: "ORCA_SET_TIMEOUT" } } });

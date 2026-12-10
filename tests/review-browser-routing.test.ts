@@ -15,7 +15,7 @@ afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 
 function browser() {
   const state = { url: PROJECT, messages: [] as string[], draft: "", clicks: 0,
-    afterClickError: "", beforeClickUrl: "", lostHost: false, failFill: "", suppressSubmit: false };
+    afterClickError: "", beforeClickUrl: "", lostHost: false, failFill: "", suppressSubmit: false, transientReads: 0, hydrateAfterReads: 0 };
   const calls: string[][] = [];
   const commands: string[] = [];
   const ok = (result: unknown) => ({ status: 0, stderr: "", stdout: JSON.stringify({ ok: true, result }) });
@@ -28,7 +28,12 @@ function browser() {
     if (args[0] === "status") return ok({ target: { kind: "local" }, runtime: { runtimeId: "ubuntu", appVersion: "1.4.261", reachable: true,
       degradations: [{ code: "browser_unavailable", capability: "browser.headless.v1", reason: "unconfigured" }] } });
     if (args[0] === "browser" && args[1] === "identity") return fail("desktop_browser_bridge_not_forwarded");
-    if (args[0] === "tab" && args[1] === "list") return ok({ tabs: [{ browserPageId: "p", worktreeId: "worker", profileId: "default", active: false, url: state.url }] });
+    if (args[0] === "tab" && args[1] === "list") {
+      // After Send, ChatGPT sits on a transient URL for a few reads before settling in the project conversation.
+      const shown = state.transientReads > 0 ? "https://chatgpt.com/c/local-chatgpt%3Aabc-123" : state.url;
+      if (state.transientReads > 0) state.transientReads -= 1;
+      return ok({ tabs: [{ browserPageId: "p", worktreeId: "worker", profileId: "default", active: false, url: shown }] });
+    }
     if (state.lostHost) return fail("browser_host_unavailable");
     if (args[0] === "click" && state.beforeClickUrl) state.url = state.beforeClickUrl;
     if (args[0] === "snapshot" && args.includes("--expect-url")) return fail("invalid_argument");
@@ -48,7 +53,11 @@ function browser() {
     }
     if (args[0] === "eval") {
       const js = flag("--expression");
-      if (js.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages) });
+      if (js.includes("submittedUserMessages")) {
+        // A newer layout does not render the prompt until the turn has been hydrated.
+        if (state.hydrateAfterReads > 0) { state.hydrateAfterReads -= 1; return ok({ result: JSON.stringify(state.messages.slice(0, -1)) }); }
+        return ok({ result: JSON.stringify(state.messages) });
+      }
       if (js.includes("navigator.userAgent")) return ok({ result: JSON.stringify({ userAgent: "Macintosh Electron/45 Chromium/156", platform: "MacIntel", url: state.url }) });
       if (js.includes("first") || js.includes("fallback")) return ok({ result: JSON.stringify({ text: "review", fallback: false }) });
       if (js.includes("ChatGPT said")) return ok({ result: JSON.stringify({ reply: "", blocked: false }) });
@@ -58,7 +67,7 @@ function browser() {
   };
   return { state, calls, commands, exec };
 }
-const options = (f: ReturnType<typeof browser>) => ({ repoRoot: "/repo", pageId: "p", message: "review", stateDir, exec: f.exec });
+const options = (f: ReturnType<typeof browser>) => ({ repoRoot: "/repo", pageId: "p", message: "review", stateDir, exec: f.exec, sleep: () => {} });
 
 describe("durable review submission", () => {
   it("persists a hash-only intent before the click and proves message acceptance", () => {
@@ -235,7 +244,75 @@ describe("installed guard and skill delivery", () => {
   });
 });
 
+describe("post-click confirmation (ChatGPT navigates and hydrates after Send)", () => {
+  it("waits through the transient post-send URL and confirms once the prompt is rendered, clicking once", () => {
+    const f = browser();
+    const baseExec = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      const r = baseExec(command, args);
+      if (args[0] === "click") { f.state.transientReads = 2; f.state.hydrateAfterReads = 2; }
+      return r;
+    }) as never;
+    const r = reviewSend({ ...options(f), exec });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed", url: CHAT });
+    expect(f.state.clicks).toBe(1);
+  });
+
+  it("reports an unresolved send, never a delivery claim or a second click, when the page never settles", () => {
+    const f = browser();
+    const baseExec = f.exec;
+    const exec = ((command: string, args: string[]) => {
+      const r = baseExec(command, args);
+      if (args[0] === "click") f.state.transientReads = 1000;
+      return r;
+    }) as never;
+    const r = reviewSend({ ...options(f), exec, confirmAttempts: 3 });
+    expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "WRONG_PROJECT" });
+    expect(JSON.stringify(r)).toContain("do not resend");
+    expect(f.state.clicks).toBe(1);
+    // The durable intent stays attempted so a later same-message send can only reconcile.
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
+    f.state.transientReads = 0;
+    expect(reviewSend({ ...options(f), exec: baseExec })).toMatchObject({ ok: true, submission: "confirmed", reconciled: true });
+    expect(f.state.clicks).toBe(1);
+  });
+});
+
+describe("whitespace-insensitive confirmation for the current ChatGPT rendering", () => {
+  const msg = "Review PR #1 (https://example.com/pull/1)\n\nSecond paragraph.";
+  const showing = (f: ReturnType<typeof browser>, displayed: string) => ((command: string, args: string[]) => {
+    const r = f.exec(command, args);
+    // After Send the page shows the delivered prompt with its own whitespace.
+    if (args[0] === "click") f.state.messages = [displayed];
+    return r;
+  }) as never;
+
+  it("confirms a delivered request whose displayed text lost blank lines or gained link line breaks", () => {
+    const f = browser();
+    const r = reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #1 (\nhttps://example.com/pull/1\n)\nSecond paragraph.") });
+    expect(r).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "sent", looseHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  it("does not confirm a different request, even with matching shape", () => {
+    const f = browser();
+    expect(reviewSend({ ...options(f), message: msg, exec: showing(f, "Review PR #2 (\nhttps://example.com/pull/2\n)\nSecond paragraph.") })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+});
+
 describe("structured submitted-user evidence", () => {
+  it("reads the prompt in ChatGPT's virtualized-turn layout and ignores the assistant response", () => {
+    const dom = new JSDOM('<main><div data-virtualized-turn=""><div data-turn-key="t1"><div data-talvt-turn-state="complete"><h4 data-conversation-role="user">You said:</h4><div data-accepted-prompt-id="t1"><div class="whitespace-pre-wrap">review\nhead</div></div><div data-chatgpt-assistant-response="">ChatGPT said: fine</div></div></div></div></main>');
+    expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);
+    dom.window.close();
+    const turn = new JSDOM('<main><div data-virtualized-turn="" style="contain: size"></div></main>');
+    expect(submittedUserMessages(turn.window.document)).toEqual([]);
+    turn.window.close();
+    const header = new JSDOM('<header><div class="truncate">request title</div></header><main></main>');
+    expect(submittedUserMessages(header.window.document)).toEqual([]);
+    header.window.close();
+  });
+
   it("does not count nested bubble selectors or assistant text as additional user messages", () => {
     const dom = new JSDOM('<main><div data-message-author-role="user"><div data-user-message-bubble="true"><div class="whitespace-pre-wrap">review\nhead</div></div></div><div data-message-author-role="assistant">not user</div></main>');
     expect(submittedUserMessages(dom.window.document)).toEqual(["review\nhead"]);

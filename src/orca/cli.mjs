@@ -35,7 +35,7 @@ import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { finalizeRuns, registerExistingRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
-import { markWorkspace, STATUS } from "./workspace-mark.mjs";
+import { boundedExec, markWorkspace, STATUS } from "./workspace-mark.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
 import { pilotReport } from "./pilot-report.mjs";
 import { renderSuperviseUnit } from "./supervise-unit.mjs";
@@ -152,9 +152,7 @@ export function parseArgs(argv) {
   return { command, issue, owner: flags.owner, runId: flags.run, agent: flags.agent ?? "claude", ...(command === "verify-head" ? { pr: Number(flags.pr) } : {}) };
 }
 
-function run(cmd, args, cwd, options) {
-  return spawnSync(cmd, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
-}
+const run = boundedExec;
 
 /**
  * @param {string[]} argv

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
@@ -23,7 +24,7 @@ beforeEach(() => { stateRoot = mkdtempSync(join(tmpdir(), "review-browser-")); w
 afterEach(() => rmSync(stateRoot, { recursive: true, force: true }));
 const reviewSend = (options: Parameters<typeof sendReview>[0]) => {
   if (!worlds.has(options.exec)) worlds.set(options.exec, join(stateRoot, String(worlds.size)));
-  return sendReview({ stateDir: worlds.get(options.exec), ...options });
+  return sendReview({ stateDir: worlds.get(options.exec), sleep: () => {}, ...options });
 };
 
 const PAGE = "page-1";
@@ -266,29 +267,69 @@ describe("orca review browser", () => {
     expect(calls).toEqual(["tab list --worktree all"]);
   });
 
-  it("runs browser calls in an explicit workspace of the same repository while guard state stays with the main checkout", () => {
-    const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
-    expect(reviewRead({ repoRoot: "/repo", exec: f.exec, pageId: PAGE, workspace: "/ws/worker" })).toMatchObject({ ok: true, text: "Review text" });
-    expect([...f.orcaCwds]).toEqual(["/ws/worker"]);
-    const g = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["x"] });
-    reviewRead({ repoRoot: "/repo", exec: g.exec, pageId: PAGE });
-    expect([...g.orcaCwds]).toEqual(["/repo"]);
-    // Guard send state is keyed to the main checkout, not the browser workspace.
-    const h = fakeOrca({ bridgeScoped: true });
-    expect(reviewSend({ repoRoot: "/repo", exec: h.exec, pageId: PAGE, message: "m", workspace: "/ws/worker" })).toMatchObject({ ok: true });
-    expect([...h.orcaCwds]).toEqual(["/ws/worker"]);
+  // Real Git for the scope checks (canonical path + worktree root + common dir); scripted Orca for browser calls.
+  const realWorld = () => {
+    const root = mkdtempSync(join(tmpdir(), "review-workspace-"));
+    const repo = join(root, "repo"); const wt = join(root, "wt-issue-1"); const other = join(root, "other");
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" });
+    for (const dir of [repo, other]) { git(root, "init", "-q", dir); git(dir, "config", "user.email", "t@t"); git(dir, "config", "user.name", "t"); }
+    for (const dir of [repo, other]) { symlinkSync(dir, join(dir, "keep")); spawnSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: dir, encoding: "utf8" }); }
+    git(repo, "worktree", "add", "-q", "-b", "agent/issue-1", wt);
+    return { root, repo, wt, other, git };
+  };
+  const scopedExec = (fake: ReturnType<typeof fakeOrca>, gitOf: (cwd: string) => string) => ((c: string, args: string[], cwd: string) => {
+    if (c === "git") return spawnSync("git", args, { cwd, encoding: "utf8" }) as never;
+    void gitOf;
+    return fake.exec(c, args, cwd);
+  }) as never;
+
+  it("runs browser calls in a canonical worktree of the same repository while guard state stays with the main checkout", () => {
+    const w = realWorld();
+    try {
+      const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
+      const exec = scopedExec(f, () => w.repo);
+      expect(reviewRead({ repoRoot: w.repo, exec, pageId: PAGE, workspace: w.wt })).toMatchObject({ ok: true, text: "Review text" });
+      expect([...f.orcaCwds]).toEqual([w.wt]);
+      const g = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["x"] });
+      reviewRead({ repoRoot: w.repo, exec: scopedExec(g, () => w.repo), pageId: PAGE });
+      expect([...g.orcaCwds]).toEqual([w.repo]);
+      // Send state is keyed to the main checkout, not to the browser workspace.
+      const h = fakeOrca({ bridgeScoped: true });
+      expect(reviewSend({ repoRoot: w.repo, exec: scopedExec(h, () => w.repo), pageId: PAGE, message: "m", workspace: w.wt })).toMatchObject({ ok: true });
+      expect([...h.orcaCwds]).toEqual([w.wt]);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
   });
 
-  it("refuses a workspace that is not a worktree of this repository before calling Orca", () => {
-    const calls: string[] = [];
-    const exec = ((c: string, args: string[], cwd: string) => {
-      if (c === "git") return { status: 0, stdout: cwd === "/elsewhere" ? "/other/.git\n" : "/repo/.git\n", stderr: "" };
-      calls.push(args.join(" "));
-      return { status: 1, stdout: "{}", stderr: "" };
-    }) as never;
-    expect(reviewRead({ repoRoot: "/repo", exec, pageId: PAGE, workspace: "/elsewhere" })).toMatchObject({ ok: false, code: "WORKSPACE_NOT_OF_REPO" });
-    expect(reviewOpen({ repoRoot: "/repo", exec, workspace: "/elsewhere" })).toMatchObject({ ok: false, code: "WORKSPACE_NOT_OF_REPO" });
-    expect(calls).toEqual([]);
+  it("refuses a --workspace that is nested, missing, relative or in another repository, before calling Orca", () => {
+    const w = realWorld();
+    try {
+      const nested = join(w.wt, "sub"); mkdirSync(nested);
+      const cases: Array<[string, string]> = [
+        [nested, "WORKSPACE_INVALID"],                   // a directory inside the worktree is not its root
+        [join(w.root, "missing"), "WORKSPACE_INVALID"],   // does not exist
+        ["relative/wt", "WORKSPACE_INVALID"],             // not absolute
+        [w.other, "WORKSPACE_NOT_OF_REPO"],               // a worktree root of a different repository
+      ];
+      for (const [workspace, code] of cases) {
+        const calls: string[] = [];
+        const exec = ((c: string, args: string[], cwd: string) => {
+          if (c === "git") return spawnSync("git", args, { cwd, encoding: "utf8" }) as never;
+          calls.push(args.join(" ")); return { status: 1, stdout: "{}", stderr: "" };
+        }) as never;
+        expect(reviewRead({ repoRoot: w.repo, exec, pageId: PAGE, workspace })).toMatchObject({ ok: false, code });
+        expect(calls).toEqual([]);
+      }
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
+  });
+
+  it("accepts a symlink to a real worktree and passes the canonical root to Orca", () => {
+    const w = realWorld();
+    try {
+      const link = join(w.root, "wt-link"); symlinkSync(w.wt, link);
+      const f = fakeOrca({ bridgeScoped: true, url: CHAT, replies: ["Review text"] });
+      expect(reviewRead({ repoRoot: w.repo, exec: scopedExec(f, () => w.repo), pageId: PAGE, workspace: link })).toMatchObject({ ok: true });
+      expect([...f.orcaCwds]).toEqual([w.wt]);
+    } finally { rmSync(w.root, { recursive: true, force: true }); }
   });
 
   it("accepts --workspace on every review command and rejects other flags on review-open/check", () => {
@@ -415,9 +456,11 @@ describe("orca review browser", () => {
 
   it("review-send never clicks when the chat leaves the project", () => {
     const f = fakeOrca({ sentUrl: "https://chatgpt.com/c/abc" });
+    // The click happened on a verified project page; a page that then never settles in the project is an
+    // unresolved send (possibly delivered), not a proof that nothing was sent.
     expect(
       reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "m" }),
-    ).toMatchObject({ ok: false, code: "WRONG_PROJECT" });
+    ).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED", causeCode: "WRONG_PROJECT" });
     const g = fakeOrca({ url: "https://chatgpt.com/c/abc" });
     expect(
       reviewSend({ repoRoot: ".", exec: g.exec, pageId: PAGE, message: "m" }),

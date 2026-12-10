@@ -1,6 +1,8 @@
 // ChatGPT review through the Orca browser: one command per step so agents never rebuild the
 // focus/URL/draft/Send-ref dance by hand. Advisory plumbing; it never decides a verdict.
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 import { peekConfig, requireSetting } from "../config.mjs";
 import { browserCapabilityReport } from "./capabilities.mjs";
@@ -41,11 +43,19 @@ function mainCheckout(exec, cwd) {
 function browserScope(exec, repoRoot, workspace) {
   const main = mainCheckout(exec, repoRoot);
   if (!workspace) return { main, cwd: main };
-  const r = exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], workspace);
+  const canonical = (p) => { try { return realpathSync(p); } catch { return null; } };
+  if (!isAbsolute(workspace)) return { error: refuse("WORKSPACE_INVALID", "--workspace must be an absolute path") };
+  const real = canonical(workspace);
+  if (!real) return { error: refuse("WORKSPACE_INVALID", "--workspace does not exist") };
+  // It must be a worktree ROOT (not a nested directory), so Orca resolves exactly this workspace.
+  const top = exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], real);
+  const topdir = top.status === 0 ? canonical(top.stdout.trim()) : null;
+  if (topdir !== real) return { error: refuse("WORKSPACE_INVALID", "--workspace must be the root of a Git worktree") };
+  const r = exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], real);
   const common = r.status === 0 ? r.stdout.trim() : "";
   const root = common.endsWith("/.git") ? common.slice(0, -"/.git".length) : null;
-  if (root !== main) return { error: refuse("WORKSPACE_NOT_OF_REPO", `--workspace must be a worktree of ${main}`) };
-  return { main, cwd: workspace };
+  if (root === null || (canonical(root) ?? root) !== (canonical(main) ?? main)) return { error: refuse("WORKSPACE_NOT_OF_REPO", `--workspace must be a worktree of ${main}`) };
+  return { main, cwd: real };
 }
 
 // ProseMirror innerText inflates blank paragraph separators; preserve single line breaks and indentation.
@@ -229,7 +239,11 @@ export function reviewCheck(options) {
 // Read structured user messages only; page-wide text is not submission proof.
 export function submittedUserMessages(document) {
   const roles = [...document.querySelectorAll('main [data-message-author-role="user"]')];
-  const users = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  const bubbles = roles.length ? roles : [...document.querySelectorAll('main [data-user-message-bubble="true"]')];
+  // ChatGPT's turn layout (virtualized turns; no author-role attribute) marks the user's prompt container with
+  // data-accepted-prompt-id, next to an `h4[data-conversation-role=user]` heading. It is only present once the
+  // turn has been rendered; while a reply is still being generated the prompt may be absent from the page.
+  const users = bubbles.length ? bubbles : [...document.querySelectorAll('main [data-accepted-prompt-id]')];
   return users.map((user) => {
     const message = user.querySelector('.whitespace-pre-wrap') || user;
     return message.innerText ?? message.textContent ?? "";
@@ -247,6 +261,15 @@ function submittedMessages(exec, cwd, pageId, url) {
   } catch { return refuse("SUBMISSION_UNREADABLE", "Structured user messages could not be read; do not resend."); }
 }
 
+// ChatGPT's current layout renders the submitted prompt with its own whitespace (links on their own lines,
+// paragraph breaks collapsed), so the exact normalized hash can differ for a message that was delivered
+// verbatim. A hash of the same request with all whitespace removed is accepted as equal evidence; it still ties
+// the visible message to this exact request text and nothing else.
+const squash = (text) => String(text).replace(/\s+/g, "");
+export const looseMessageHash = (text) => messageHash(squash(text));
+const sameMessage = (displayed, exactHash, looseHash) =>
+  messageHash(normDraft(displayed ?? "")) === exactHash || (Boolean(looseHash) && looseMessageHash(displayed ?? "") === looseHash);
+
 function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (!intent || intent.pageId !== pageId || intent.messageHash !== messageHash(normDraft(message))) {
     return refuse("SEND_INTENT_MISMATCH", "No matching durable send intent. Preserve the page and inspect it; do not resend.");
@@ -261,7 +284,7 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   const submitted = submittedMessages(exec, cwd, pageId, found.url);
   if (!submitted.ok) return submitted;
   if (submitted.messages.length !== intent.beforeCount + 1 ||
-      messageHash(normDraft(submitted.messages.at(-1) ?? "")) !== intent.messageHash) {
+      !sameMessage(submitted.messages.at(-1), intent.messageHash, intent.looseHash ?? looseMessageHash(message))) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
   return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash };
@@ -279,7 +302,7 @@ export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message,
 }
 
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000 }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
@@ -304,7 +327,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // A sequential dispute must start from the last confirmed request, not an unrelated navigation.
     if (previous && (previous.pageId !== pageId || focused.url !== previous.sentUrl ||
         baseline.messages.length !== previous.beforeCount + 1 ||
-        messageHash(normDraft(baseline.messages.at(-1) ?? "")) !== previous.messageHash)) {
+        !sameMessage(baseline.messages.at(-1), previous.messageHash, previous.looseHash))) {
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
     }
     const before = snapshot(exec, repoRoot, pageId);
@@ -327,13 +350,22 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!current.ok) return current;
     if (JSON.stringify(current.messages) !== JSON.stringify(baseline.messages)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
     const intent = { version: 1, pageId, url: focused.url, beforeCount: baseline.messages.length,
-      messageHash: messageHash(normDraft(message)), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
+      messageHash: messageHash(normDraft(message)), looseHash: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
     // Failure/crash from this point is ambiguous even if the browser reports an error.
     writeSendIntent(paths, intent);
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
     if (clicked.error) return { ...refuse("SEND_UNCONFIRMED", "Send may have been delivered. Restore the browser host if needed and run review-reconcile with the same page/message file; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId };
-    const sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
+    // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
+    let sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code); i += 1) {
+      sleep(confirmIntervalMs);
+      sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    }
+    if (!sent.ok && sent.code === "WRONG_PROJECT") {
+      return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the page never settled in a project conversation; it may have been delivered. Inspect the exact page, then reconcile; do not resend."), causeCode: "WRONG_PROJECT", observedUrl: sent.detail };
+    }
     if (!sent.ok) return sent;
     writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
     return { ...sent, reconciled: false };
