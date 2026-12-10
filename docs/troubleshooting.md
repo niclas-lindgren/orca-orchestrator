@@ -47,4 +47,6 @@ falls back to `--worktree current` (the workspace for the adapter's working dire
 - A coordinator cannot discover a worker's review tab from another worktree. Pass the exact recorded
   `PAGE_ID` and run from the workspace that owns that page; otherwise you get `PAGE_NOT_FOUND`.
 - Other failures from `tab list` are not retried narrower and still fail closed.
-- `review-diagnostics` reports `tabListScope` (`all` or `current`).
+- `review-diagnostics` reports `tabListScope` (`all` or `current`), the runtime's `capabilities` (is the
+  desktop browser bridge present? a pre-bridge server gets the Update Orca advice) and `browserIdentity`
+  (identity and profiles are desktop settings over the bridge and cannot be changed from the host).

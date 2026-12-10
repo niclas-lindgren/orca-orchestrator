@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, parseArgs } from "../src/orca/cli.mjs";
+import { normalizeConfig } from "../src/config.mjs";
+import { useFixtureConfig } from "./fixtures/config.mjs";
 import {
   composerDraftText,
   reviewProjectUrl,
@@ -160,6 +162,30 @@ describe("orca review browser", () => {
         attempts: 2,
       }),
     ).toMatchObject({ ok: false, code });
+  });
+
+  it("opens review tabs in the configured browser profile and refuses (never silently falls back) when the desktop owns profiles", () => {
+    useFixtureConfig({ review: { projectId: "g-p-6a3f627992648191a41d0b2097584655", projectName: "Campsty", profileId: "prof-1" } });
+    const f = fakeOrca();
+    expect(reviewOpen({ repoRoot: ".", exec: f.exec })).toMatchObject({ ok: true, pageId: PAGE });
+    expect(f.calls.find((c) => c.startsWith("tab create"))).toBe(`tab create --url ${PROJECT} --profile prof-1`);
+    const calls: string[] = [];
+    const bridged = ((c: string, args: string[]) => {
+      if (c === "git") return { status: 0, stdout: "/repo/.git\n", stderr: "" };
+      calls.push(args.filter((x) => x !== "--json").join(" "));
+      return { status: 1, stderr: "", stdout: JSON.stringify({ ok: false, error: { code: "desktop_browser_bridge_not_forwarded", message: "profiles belong to the desktop" } }) };
+    }) as never;
+    expect(reviewOpen({ repoRoot: ".", exec: bridged })).toMatchObject({ ok: false, code: "PROFILE_NOT_CONTROLLABLE", causeCode: "desktop_browser_bridge_not_forwarded" });
+    expect(calls).toHaveLength(1);
+    // Without a configured profile nothing changes.
+    useFixtureConfig();
+    const g = fakeOrca();
+    reviewOpen({ repoRoot: ".", exec: g.exec });
+    expect(g.calls.find((c) => c.startsWith("tab create"))).toBe(`tab create --url ${PROJECT}`);
+  });
+
+  it("rejects an empty review.profileId in config", () => {
+    expect(() => normalizeConfig({ repo: "o/r", stateDir: ".s", review: { projectId: "g-p-1", projectName: "P", profileId: "" } }, { repoRoot: "." })).toThrow(/review.profileId/);
   });
 
   it("review-check proves readiness read-only: opens the project page, closes its probe tab, creates no chat", () => {

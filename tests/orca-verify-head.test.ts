@@ -109,4 +109,27 @@ describe("Orca coordinator verify-head", () => {
     });
     expect(f.calls.some(call => call.startsWith("gh issue view"))).toBe(false);
   });
+  it("mirrors a verified head into the Orca board as in-review with the linked PR, best-effort", () => {
+    const args = ["verify-head", "--issue", "55", "--owner", "claude", "--run", "r", "--pr", "123"];
+    const f = fixture();
+    const sets: string[][] = [];
+    const exec: Exec = (command, a, cwd) => {
+      if (command !== "git" && a[0] === "worktree" && a[1] === "set") { sets.push(a); return reply(JSON.stringify({ ok: true, result: {} })); }
+      return f.exec(command, a, cwd);
+    };
+    const r = main(args, { repoRoot: "/repo", exec, ownsLease: () => true });
+    expect(r).toMatchObject({ code: 0, result: { ok: true, head: HEAD, workspaceMark: { updated: true, status: "in-review", pr: 123 } } });
+    expect(sets).toHaveLength(1);
+    expect(sets[0]).toEqual(["worktree", "set", "--worktree", "path:/repo/.worktrees/issue-55", "--workspace-status", "in-review", "--pr", "123", "--json"]);
+    expect(sets[0]).not.toContain("--comment");
+    // A failing board update is reported and never changes the verdict.
+    const failing: Exec = (command, a, cwd) => (command !== "git" && a[0] === "worktree" && a[1] === "set" ? reply(JSON.stringify({ ok: false, error: { code: "status_unknown", message: "no such status" } }), 1) : f.exec(command, a, cwd));
+    expect(main(args, { repoRoot: "/repo", exec: failing, ownsLease: () => true })).toMatchObject({ code: 0, result: { ok: true, workspaceMark: { updated: false, code: "status_unknown" } } });
+    // A refused verification never touches the board.
+    const refused = fixture({ status: " M x" });
+    const seen: string[] = [];
+    const watch: Exec = (command, a, cwd) => { if (command !== "git" && a[0] === "worktree" && a[1] === "set") seen.push(a.join(" ")); return refused.exec(command, a, cwd); };
+    expect(main(args, { repoRoot: "/repo", exec: watch, ownsLease: () => true })).toMatchObject({ code: 1, result: { ok: false } });
+    expect(seen).toEqual([]);
+  });
 });

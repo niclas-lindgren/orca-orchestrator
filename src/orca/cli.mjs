@@ -35,6 +35,7 @@ import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { finalizeRuns, registerExistingRuns } from "../learn/finalize.mjs";
 import { checkResource } from "../auto/resources.mjs";
 import { activeConfig } from "../config.mjs";
+import { markWorkspace, STATUS } from "./workspace-mark.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "./delivery-ops.mjs";
 import { pilotReport } from "./pilot-report.mjs";
 import { renderSuperviseUnit } from "./supervise-unit.mjs";
@@ -238,7 +239,9 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       const receipt = command === "preflight" ? preflightIssue({ repoRoot, stateDir, issue: parsed.issue, db, exec, now: now() })
         : command === "review-authorize" ? reviewAuthorize({ db, ...parsed, now: now() })
         : guardedMerge({ repoRoot, stateDir, db, ...parsed, exec, now: now() });
-      return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: receipt };
+      // Evidence for humans only: mirror a confirmed merge into the Orca board; never affects the verdict.
+      const workspaceMark = command === "merge" && receipt.ok ? markWorkspace({ repoRoot, issue: parsed.issue, status: STATUS.completed, exec }) : undefined;
+      return { code: receipt.ok ? 0 : receipt.code === "INVALID_ARGS" ? 2 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     } finally {
       db.close();
     }
@@ -377,7 +380,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
   if (command === "verify-head") {
     if (suppliedOwnsLease) {
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease: suppliedOwnsLease });
-      return { code: receipt.ok ? 0 : 1, result: receipt };
+      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec }) : undefined;
+      return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     }
     const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
     try {
@@ -388,7 +392,9 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease });
       // Durable proof for the guarded merge; a storage failure never changes the verification result.
       if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, owner, runId, now: now() }); } catch { /* evidence only */ } }
-      return { code: receipt.ok ? 0 : 1, result: receipt };
+      // Evidence for humans only: show review stage and the linked PR on the Orca board; never affects the verdict.
+      const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec }) : undefined;
+      return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
     } finally {
       db.close();
     }

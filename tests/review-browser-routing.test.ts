@@ -27,6 +27,7 @@ function browser() {
     const flag = (name: string) => args[args.indexOf(name) + 1];
     if (args[0] === "status") return ok({ target: { kind: "local" }, runtime: { runtimeId: "ubuntu", appVersion: "1.4.261", reachable: true,
       degradations: [{ code: "browser_unavailable", capability: "browser.headless.v1", reason: "unconfigured" }] } });
+    if (args[0] === "browser" && args[1] === "identity") return fail("desktop_browser_bridge_not_forwarded");
     if (args[0] === "tab" && args[1] === "list") return ok({ tabs: [{ browserPageId: "p", worktreeId: "worker", profileId: "default", active: false, url: state.url }] });
     if (state.lostHost) return fail("browser_host_unavailable");
     if (args[0] === "click" && state.beforeClickUrl) state.url = state.beforeClickUrl;
@@ -188,8 +189,9 @@ describe("read-only browser route diagnostics", () => {
     expect(reviewDiagnostics(options(f))).toMatchObject({ ok: true, target: { kind: "local" },
       runtime: { runtimeId: "ubuntu", degradations: [{ code: "browser_unavailable" }] },
       tabs: [{ worktreeId: "worker", profileId: "default" }],
-      page: { reachable: true, browser: { platform: "MacIntel" } } });
-    expect(f.calls.every((a) => ["status", "tab", "eval"].includes(a[0]))).toBe(true);
+      page: { reachable: true, browser: { platform: "MacIntel" } },
+      capabilities: { known: false }, browserIdentity: { controlledBy: "desktop" } });
+    expect(f.calls.every((a) => ["status", "tab", "eval", "browser"].includes(a[0]))).toBe(true);
     expect(f.calls.some((a) => a.includes("--focus"))).toBe(false);
     expect(existsSync(sendStatePaths(stateDir, "p").record)).toBe(false);
     expect(f.commands.every((command) => command === (process.env.ORCA_CLI_COMMAND || "orca"))).toBe(true);

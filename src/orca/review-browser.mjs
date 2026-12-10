@@ -2,7 +2,8 @@
 // focus/URL/draft/Send-ref dance by hand. Advisory plumbing; it never decides a verdict.
 import { spawnSync } from "node:child_process";
 
-import { requireSetting } from "../config.mjs";
+import { peekConfig, requireSetting } from "../config.mjs";
+import { browserCapabilityReport } from "./capabilities.mjs";
 import { defaultStateDir } from "../auto/state.mjs";
 import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSendIntent } from "./review-send-state.mjs";
 
@@ -166,7 +167,13 @@ const REPLY_JS =
 /** Open the configured ChatGPT project page and prove it is ready: right project, logged in, composer present. */
 export function reviewOpen({ repoRoot, exec = defaultExec, sleep = defaultSleep, attempts = 8, intervalMs = 4000 }) {
   repoRoot = mainCheckout(exec, repoRoot);
-  const created = orca(exec, repoRoot, ["tab", "create", "--url", reviewProjectUrl()]);
+  // Optional dedicated browser profile for review chats. A desktop-bridged host cannot choose profiles
+  // (the desktop owns them), so that is a refusal, never a silent retry in the default profile.
+  const profileId = peekConfig()?.review?.profileId;
+  const created = orca(exec, repoRoot, ["tab", "create", "--url", reviewProjectUrl(), ...(profileId ? ["--profile", profileId] : [])]);
+  if (created.error && profileId && created.code === "desktop_browser_bridge_not_forwarded") {
+    return { ...refuse("PROFILE_NOT_CONTROLLABLE", "review.profileId is set but this host's browser is hosted by a desktop, which owns profiles. Select the profile on the desktop (open the review tab there) or remove review.profileId."), causeCode: created.code };
+  }
   if (created.error) return browserFailure("BROWSER_UNAVAILABLE", created);
   const pageId = created.value.browserPageId;
   const focused = focus(exec, repoRoot, pageId);
@@ -316,6 +323,17 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
   }
 }
 
+/** Read-only browser identity. On a desktop-bridged host identity and profiles are the desktop's settings. */
+function browserIdentity(exec, cwd) {
+  const r = orca(exec, cwd, ["browser", "identity", "get"]);
+  if (r.error) {
+    return r.code === "desktop_browser_bridge_not_forwarded"
+      ? { controlledBy: "desktop", hint: "Browser identity and profiles are desktop settings (Settings › Browser on the desktop); they cannot be changed from this host." }
+      : { unavailable: true, detail: String(r.error).slice(0, 200) };
+  }
+  return { controlledBy: "host", identity: r.value };
+}
+
 /** Read-only route diagnostics. A local headless warning is not a verdict on a bridged page. */
 export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
   repoRoot = mainCheckout(exec, repoRoot);
@@ -328,6 +346,8 @@ export function reviewDiagnostics({ repoRoot, exec = defaultExec, pageId }) {
     runtime: runtime ? { runtimeId: runtime.runtimeId, appVersion: runtime.appVersion, reachable: runtime.reachable, degradations: runtime.degradations ?? [] } : null,
     statusError: status.error ?? null, tabListError: tabs.error ?? null, tabListScope: tabs.scope ?? "all",
     tabs: (tabs.value?.tabs ?? []).map((t) => ({ pageId: t.browserPageId, worktreeId: t.worktreeId, url: t.url, profileId: t.profileId, profileLabel: t.profileLabel, loaded: t.loaded, browserHost: t.browserHost ?? null })),
+    capabilities: browserCapabilityReport(status.value),
+    browserIdentity: browserIdentity(exec, repoRoot),
     note: "Tab ownership is not physical browser placement. Browser metadata is self-reported, not device identity. Local backend warnings do not prove a pinned page is unavailable; this is not login/composer readiness or review approval.",
   };
   if (pageId) {

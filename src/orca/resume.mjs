@@ -8,6 +8,7 @@ import { getRun, isPaused, ledgerFor, reviewChatsFor, transfersFor } from "../au
 import { branchFor, resolveIssueWorktree } from "../auto/worktrees.mjs";
 import { reconcileCheckpoint } from "./checkpoint-reconcile.mjs";
 import { classifyWorker, nativeNext, workerIsIn } from "./workers.mjs";
+import { nativeWorkspaceView } from "./native-fleet.mjs";
 
 /** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
 const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
@@ -93,6 +94,16 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
     .map((w) => ({ dispatchId: w.dispatchId, taskId: w.taskId ?? null, state: w.state ?? null, liveness: w.liveness ?? null, class: classifyWorker(w), terminalState: w.terminalState ?? null, agent: w.agent ?? null, next: nativeNext(w) }));
   const bound = binding ? workers.find((w) => w.dispatchId === binding.dispatchId) ?? null : null;
 
+  // Orca's own one-call summary of this workspace (read-only evidence; absence is "unknown", not "idle").
+  // Informational only: an unreadable summary never adds to `errors` or changes the recommendation.
+  let nativeWorkspace = null;
+  let nativeWorkspaceError = null;
+  if (worktree) {
+    const ps = json(exec, "orca", ["worktree", "ps", "--json", "--limit", "100"], repoRoot);
+    if (ps.ok) nativeWorkspace = nativeWorkspaceView(ps.value?.result?.worktrees, worktree.path);
+    else nativeWorkspaceError = String(ps.error).slice(0, 200);
+  }
+
   const ledger = ledgerFor(db, { issue });
   const attempts = {};
   for (const r of ledger) attempts[r.key] = (attempts[r.key] ?? 0) + 1;
@@ -116,6 +127,8 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
     lease: run ? { state: run.state, owner: run.owner, runId: run.run_id, live: leaseLive, expiresAt: run.lease_expires_at, expiredFromState: run.expired_from_state, stopReason: run.stop_reason, attempts: run.attempts } : null,
     binding,
     worktree,
+    nativeWorkspace,
+    ...(nativeWorkspaceError ? { nativeWorkspaceError } : {}),
     branchExists,
     prs,
     workers,
