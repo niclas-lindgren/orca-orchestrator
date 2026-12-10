@@ -421,8 +421,8 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   }
   // An ambiguous first send whose click errored stays unattributed: an existing conversation that happens to hold the
   // same request is not evidence that this attempt created it.
-  if (intent.beforeCount === 0 && intent.click === "error") {
-    return refuse("SEND_UNATTRIBUTED", "This first request was clicked during a browser error, so no conversation can be attributed to it; inspect the page and record a new chat if you sent it yourself. Do not resend.");
+  if (intent.beforeCount === 0 && intent.click !== "ok") {
+    return refuse("SEND_UNATTRIBUTED", `A first request is only attributed when its Send click is known to have succeeded (recorded: ${intent.click ?? "none"}); inspect the page and record a new chat if you sent it yourself. Do not resend.`);
   }
   const found = focus(exec, cwd, pageId);
   if (!found.ok) return found;
@@ -446,7 +446,8 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
-  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash };
+  const last = submitted.entries.at(-1);
+  return { ok: true, pageId, url: found.url, submission: "confirmed", reconciled: true, messageHash: intent.messageHash, ...(last?.id ? { lastId: last.id } : {}) };
 }
 
 /** Read-only reconciliation: never fills, clicks, creates a chat, clears a lock or retries a send. */
@@ -510,7 +511,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous?.messageHash === messageHash(normDraft(message))) {
       const reconciled = reconcileIntent(exec, repoRoot, pageId, message, previous);
       // Resolve the placeholder to the conversation id ChatGPT assigned, so the wildcard is not reused later.
-      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url });
+      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url, ...(reconciled.lastId ? { sentLastId: reconciled.lastId } : {}) });
       return reconciled;
     }
     if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
@@ -611,25 +612,26 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
     // The outcome is recorded immediately after the click and before any reconciliation: a crash between the click and
     // the record must not leave an intent that later reconciliation could attribute. A failed write stops here.
+    const attempted = { ...intent, click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) };
     try {
-      writeSendIntent(paths, { ...intent, click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) });
+      writeSendIntent(paths, attempted);
     } catch (error) {
       return refuse("SEND_STATE_UNAVAILABLE", `The Send click outcome could not be recorded (${String(error.message ?? error).slice(0, 120)}); the request may have been sent. Reconcile with the same page and message file; do not resend.`);
     }
-    if (clicked.error) return unresolvedClick(exec, repoRoot, pageId, message, intent, focused.url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths);
+    if (clicked.error) return unresolvedClick(exec, repoRoot, pageId, message, attempted, focused.url, clicked, sleep, confirmAttempts, confirmIntervalMs, paths);
     // The page navigates to the new conversation after Send (through a transient URL), and a newer ChatGPT layout
     // renders the prompt only later. Re-reading is read-only and never clicks again; unresolved stays unresolved.
-    let sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+    let sent = reconcileIntent(exec, repoRoot, pageId, message, attempted);
     const settleBy = Date.now() + confirmAttempts * confirmIntervalMs;
     for (let i = 1; i < confirmAttempts && !sent.ok && ["SEND_UNCONFIRMED", "WRONG_PROJECT"].includes(sent.code) && Date.now() < settleBy; i += 1) {
       sleep(confirmIntervalMs);
-      sent = reconcileIntent(exec, repoRoot, pageId, message, intent);
+      sent = reconcileIntent(exec, repoRoot, pageId, message, attempted);
     }
     if (!sent.ok && sent.code === "WRONG_PROJECT") {
       return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the page never settled in a project conversation; it may have been delivered. Inspect the exact page, then reconcile; do not resend."), causeCode: "WRONG_PROJECT", observedUrl: sent.detail };
     }
     if (!sent.ok) return sent;
-    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url });
+    writeSendIntent(paths, { ...attempted, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}) });
     return { ...sent, reconciled: false };
   } catch (error) {
     return refuse("SEND_STATE_UNAVAILABLE", `Send state could not be safely read or written; preserve the page and reconcile before any retry. ${String(error.message).slice(0, 200)}`);
@@ -658,7 +660,7 @@ function unresolvedClick(exec, cwd, pageId, message, intent, url, clicked, sleep
     return { ...refuse("SEND_UNCONFIRMED", "Send was clicked but the browser reported an error, and a first request cannot be attributed to a conversation without a successful click. Inspect the page: if the request appears in a new conversation, record it manually; do not resend."), causeCode: clicked.code ?? "CLICK_FAILED", pageId, observedUrl: sent.url };
   }
   if (sent.ok) {
-    writeSendIntent(paths, { ...intent, state: "sent", sentUrl: sent.url, ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
+    writeSendIntent(paths, { ...intent, click: "ok", state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}), ...(isPlaceholderConversation(sent.url) ? { placeholderSentUrl: true } : {}) });
     return { ...sent, reconciled: true, clickError: clicked.code ?? "CLICK_FAILED" };
   }
   // Persist the click outcome whatever happened next: if the page never reconciled, this still records that the send

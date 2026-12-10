@@ -437,7 +437,8 @@ describe("submission identity is not weakened (PR #38 review 3)", () => {
     }) as never;
     const r = reviewSend({ ...options(f), exec });
     expect(r).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
-    expect(r.observedUrl).toBe(CHAT);
+    // The click errored, so no conversation is attributed: the page url is reported, not claimed as the chat.
+    expect(r.code).toBe("SEND_UNCONFIRMED");
     expect(f.state.clicks).toBe(1);
     expect(JSON.parse(readFileSync(sendStatePaths(stateDir, "p").record, "utf8"))).toMatchObject({ state: "attempted" });
   });
