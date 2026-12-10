@@ -21,6 +21,12 @@ Do not put the diff or source in the request. The reviewing ChatGPT reads the pu
 
 Why this matters for delivery evidence (observed in the PR #38 review on Orca 1.4.302 with the current ChatGPT web layout): ChatGPT clamps the displayed user message (a 21 KB request rendered as ~10 KB), so a long request can never be hash-matched; the page passes through a transient `chatgpt.com/c/local-chatgpt:…` URL after Send; and the new virtualized-turn layout does not render the prompt at all while the reply is being generated. `review-send` therefore re-reads (read-only, never clicks again) for a bounded time, reads the new layout's `data-accepted-prompt-id` prompt, and otherwise returns `SEND_UNCONFIRMED`. If that happens the request was probably delivered: do not resend; wait for the reply to finish, then re-run `review-send` with the same request file (reconcile only) or `review-reconcile`, then `review-wait`/`review-read`.
 
+## When a conversation cannot accept messages
+
+If ChatGPT refuses the send itself — the page shows **Could not send this ChatGPT message** or **Couldn't check project permissions** — no message exists in that conversation, so nothing is duplicated by starting a **new review chat in the same project** for the same head (a fresh page has no send intent, and starting from the project landing page satisfies the first-send rule). That is different from retrying the same page, which stays forbidden until it is reconciled. Record the new page and conversation, and say in the handoff that the earlier conversation never received the request.
+
+A new chat outside the configured project is refused (`WRONG_PROJECT`) by design: review chats must live in the project, so that a verdict is tied to the repository's review context.
+
 ## Submit once, reconcile uncertainty
 
 Preserve the exact request file, page id, issue/PR/head and native review-slot owner before sending:
