@@ -194,22 +194,25 @@ export function composerDraftText(element) {
 
 // Read-only page health: a disabled Send means nothing can be sent, and ChatGPT's project page can load without
 // its chat list ("Could not load project chats"), which explains a missing composer.
-const PAGE_STATE_JS = `(() => {
-  const main = document.querySelector('main')?.innerText || '';
+export const PAGE_STATE_JS = `(() => {
+  const main = document.querySelector('main')?.innerText || document.querySelector('main')?.textContent || '';
   const send = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || ''));
   const composer = document.querySelector('#prompt-textarea, [contenteditable=true]');
   return JSON.stringify({
     sendDisabled: send ? Boolean(send.disabled) : null,
     // A link in the composer makes some ChatGPT builds check project permissions before sending; when that check
     // fails, Send stays disabled and the page shows "Couldn't check project permissions. Retry to attach files".
-    composerHasLink: Boolean(composer && (composer.querySelector('a[href]') || /https?:\/\/\S+/.test(composer.innerText || ""))),
+    // No regular expression here: this string is a template literal, so an escaped character such as \S would reach
+    // the browser as a literal S and make the whole expression a syntax error.
+    composerHasLink: Boolean(composer && (composer.querySelector('a[href]') || (composer.innerText || composer.textContent || "").includes("http"))),
     loadErrors: [/could(?:n't| not) load (?:project )?chats/i, /can.t load projects/i].some((re) => re.test(main)) ? ['project-load-failed'] : [],
   });
 })()`;
 
 function pageState(exec, cwd, pageId, url) {
   const r = evaluate(exec, cwd, pageId, PAGE_STATE_JS, url);
-  if (!r.ok) return null;
+  // An unreadable page state is not permission to send: callers must treat it as unknown and stop.
+  if (!r.ok) return { unreadable: true };
   try {
     const parsed = JSON.parse(r.text);
     return {
@@ -217,7 +220,7 @@ function pageState(exec, cwd, pageId, url) {
       composerHasLink: parsed?.composerHasLink === true,
       loadErrors: Array.isArray(parsed?.loadErrors) ? parsed.loadErrors : [],
     };
-  } catch { return null; }
+  } catch { return { unreadable: true }; }
 }
 
 const DRAFT_JS = `(() => { const e = document.querySelector('#prompt-textarea, textarea, [contenteditable=true]'); return (${composerDraftText.toString()})(e); })()`;
@@ -441,27 +444,6 @@ export function reviewReconcile({ repoRoot, exec = defaultExec, pageId, message,
   } catch (error) { return refuse("SEND_STATE_UNREADABLE", String(error.message).slice(0, 300)); }
 }
 
-/**
- * Some ChatGPT builds do not register a programmatic fill for a long request, leaving Send disabled although the text
- * is visible. Real key events do register it. `clear` and `inserttext` act on the active page and accept no guard, so
- * this runs only when the pinned page is the active one (never switching the user's tab), verifies the composer at
- * each step, and otherwise reports that it could not retype.
- */
-function retypeRequest(exec, cwd, pageId, url, composer, message) {
-  try {
-  const active = orca(exec, cwd, ["tab", "current"]);
-  if (active.error || active.value?.browserPageId !== pageId || active.value?.url !== url) return false;
-  const cleared = orca(exec, cwd, ["clear", "--element", composer]);
-  if (cleared.error) return false;
-  const empty = evaluate(exec, cwd, pageId, DRAFT_JS, url);
-  if (!empty.ok || normDraft(empty.text)) return false;
-  const typed = orca(exec, cwd, ["inserttext", "--text", message]);
-  if (typed.error) return false;
-  const draft = evaluate(exec, cwd, pageId, DRAFT_JS, url);
-  return draft.ok && normDraft(draft.text) === normDraft(message);
-  } catch { return false; }
-}
-
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
 export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
@@ -515,23 +497,20 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
     const after = snapshot(exec, repoRoot, pageId);
     if (!after.ok) return after;
-    let send = findRef(after.refs, "button", ["Send", "Send prompt"]);
+    const send = findRef(after.refs, "button", ["Send", "Send prompt"]);
     if (!send) return refuse("SEND_MISSING", after.origin);
     // The draft is filled, so Send should now be enabled. It is only trusted with the draft in place, before the
-    // intent is persisted or anything is clicked.
-    let ready = pageState(exec, repoRoot, pageId, focused.url);
-    if (ready?.sendDisabled === true && !ready.composerHasLink && retypeRequest(exec, repoRoot, pageId, focused.url, composer, message)) {
-      // The programmatic fill did not register with the app; typed input did. Nothing has been sent yet.
-      const retyped = pageState(exec, repoRoot, pageId, focused.url);
-      const again = retyped && retyped.sendDisabled !== true ? snapshot(exec, repoRoot, pageId) : null;
-      const sendAgain = again?.ok ? findRef(again.refs, "button", ["Send", "Send prompt"]) : null;
-      if (sendAgain) { send = sendAgain; ready = retyped; }
+    // intent is persisted or anything is clicked. Nothing is clicked on an unreadable or disabled Send: typing the
+    // request by hand in the hosting browser is the operator's own action, not something this adapter can pin.
+    const ready = pageState(exec, repoRoot, pageId, focused.url);
+    if (ready?.unreadable) {
+      return { ...refuse("SEND_STATE_UNREADABLE", "The page's Send state could not be read, so nothing was clicked; the request is in the composer. Retry, or reconcile with the same page and message file; do not resend."), pageState: ready };
     }
     if (ready?.sendDisabled === true && ready.composerHasLink) {
       return { ...refuse("SEND_DISABLED_LINK", "Send is disabled while the request contains a link. This ChatGPT build checks project permissions for a link before sending, and that check fails (the page shows \"Couldn't check project permissions\"), so nothing was clicked. Name the pull request by repository and number instead of pasting its URL, or retry once ChatGPT can check permissions."), pageState: ready };
     }
     if (ready?.sendDisabled === true) {
-      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request in place${ready.loadErrors.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
+      return { ...refuse("SEND_DISABLED", `Send is still disabled with the request in place${ready.loadErrors?.length ? ` (also reporting ${ready.loadErrors.join(", ")})` : ""}; nothing was clicked, so nothing was sent. Check ChatGPT's own banner and the account, then retry.`), pageState: ready };
     }
     const currentEntries = messageEntries(exec, repoRoot, pageId, focused.url);
     if (!currentEntries.ok) return currentEntries;
