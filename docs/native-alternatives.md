@@ -22,6 +22,22 @@ Orca covers the safeguard it provides.
 | `verify-head`, `merge`, PR/issue reads | `orca worktree set --pr`, `linkedPR` | Native only links a PR. Head SHA, review and merge are `gh`. |
 | Review browser flow | `orca tab`, `eval`, `fill`, `click` | Already built on the native primitives; only chat identity/exact-head logic is ours. |
 
+## Liveness and supervision renewal audit (0.6.2, issue #25)
+
+Rechecked Orca **1.4.302** on 2026-12-11: `orca --help`, `orca orchestration --help` and `worker-list --help`,
+`orca agent-context`, `orca status --json` (appVersion 1.4.302), `orca skills installed`, the bundled
+`orchestration` and `orca-cli` guides, and upstream `skill-guides/orchestration.md`,
+`docs/site/content/docs/cli/orchestration.mdx` and `src/cli/orchestration/workers/` (upstream main
+`23191203ed970684d62eafb8226d429e6b89ed0e`). Native `worker-list`/`worker-show` `liveness`
+(`live|exited|unverifiable`) is the only process proof, and Orca's guide says unverifiable liveness or silence
+never proves exit or authorizes recovery. We therefore treat a missing or unrecognized `liveness` the same
+way and no longer infer it from Task state. Native Orca has no concept of our issue lease, so renewing it
+(`supervise`) stays ours; it calls native liveness and adds no worker/task state. Missing safeguard: Orca offers
+no conditional/atomic operation joining its worker state to our lease store, so the lease is renewed under the
+store's write lock with a fresh clock and current binding/pause/terminal/ceiling checks. The remaining
+cross-system window (worker exits between the native read and the renewal commit) is bounded by the TTL and
+is not atomic. Re-check on upgrade; drop this if Orca exposes a native fenced renewal or heartbeat.
+
 ## Interactive improvement eligibility audit (0.6.1, issue #39)
 
 Rechecked Orca **1.4.302** on 2026-12-11: `orca --help`, `orca agent-context`,

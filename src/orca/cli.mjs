@@ -303,7 +303,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     // Single-shot: renews at most once and only for verified live custody. A timer on the execution host calls it.
     const db = openState(resolve(defaultStateDir(repoRoot), "state.db"));
     try {
-      const receipt = supervise({ repoRoot, issue, owner, runId, db, stateDir: defaultStateDir(repoRoot), exec, now: now(), ...(parsed.ttlMs ? { ttlMs: parsed.ttlMs } : {}) });
+      const receipt = supervise({ repoRoot, issue, owner, runId, db, stateDir: defaultStateDir(repoRoot), exec, now, ...(parsed.ttlMs ? { ttlMs: parsed.ttlMs } : {}) });
       return { code: receipt.ok ? 0 : 2, result: receipt };
     } finally {
       db.close();

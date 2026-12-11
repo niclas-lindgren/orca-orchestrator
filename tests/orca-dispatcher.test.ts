@@ -184,7 +184,7 @@ describe("dispatcher tick", () => {
     enable();
     const w = world({ issues: [ready(5), ready(6)] });
     await run(w);
-    w.state.workers = [{ workerState: "stopped", resource: { worktreeId: "ep::/repo/.worktrees/issue-5" } }];
+    w.state.workers = [{ workerState: "stopped", liveness: "exited", resource: { worktreeId: "ep::/repo/.worktrees/issue-5" } }];
     const report = await run(w);
     expect(report.review.map((r: { issue: number }) => r.issue)).toEqual([5]);
     expect(report.dispatched.map((d: { issue: number }) => d.issue)).toEqual([6]);
@@ -327,6 +327,20 @@ describe("dispatcher tick", () => {
       expect(report.outcome).toBe("IDLE");
       expect(w.state.calls).not.toContain("auto adopt");
     });
+  });
+
+  it("never auto-resumes a worker whose native liveness is missing, even with a failed Task state", async () => {
+    enable({ maxWorkers: 2, autoResume: true });
+    const w = world({ issues: [] });
+    w.state.leases.push({ issue: 5, owner: "dispatcher", run_id: "run-1", state: "IMPLEMENTING", lease_expires_at: NOW - 1 });
+    w.state.workers = [{ dispatchId: "ctx_dead", taskId: "task_5", state: "failed", workspace: "ep::/repo/.worktrees/issue-5" }];
+    mkdirSync(join(stateDir, "orca-dispatch"), { recursive: true });
+    writeFileSync(join(stateDir, "orca-dispatch", "issue-5.json"), JSON.stringify({ issue: 5, runId: "run-1", owner: "dispatcher", state: "started", dispatchReceipt: { ok: true, result: { state: "ready", dispatchId: "ctx_dead", taskId: "task_5" } }, resumeRetries: 0 }));
+    const report = await run(w);
+    expect(report.outcome).not.toBe("AUTO_RESUMED");
+    expect(w.state.calls).not.toContain("auto adopt");
+    expect(w.state.workerStarts).toHaveLength(0);
+    expect(report.review.map((r: { issue: number }) => r.issue)).not.toContain(5);
   });
 
   it("refuses to run while another tick holds the lock, keeps an old lock whose process is alive, and takes over a dead one", async () => {
