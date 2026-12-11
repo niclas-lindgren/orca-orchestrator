@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-12-11
+
+- Fail closed on worker liveness (#25, narrow custody-safety repair): `classifyWorker` no longer guesses live/dead from Task state when native `liveness` is missing or unrecognized (`{}`, `{state:"ready"}` were "live" and `{state:"failed"}` was "dead"). Those are now `unverifiable`, so resume, the dispatcher and `supervise` report and never retry, auto-resume, abandon or renew on them. Explicit native `liveness` (`live`, `exited`, `unverifiable`) is unchanged and still wins over a contradictory Task state. Existing tests that encoded the legacy guess were replaced by focused safety regressions; no safeguard or threshold was lowered.
+- `orca supervise` renews with a fresh clock: `now` was captured before the external `worker-list` and path checks and reused for renewal, so a lease that expired during those calls could be revived. The CLI now passes a clock and `renewLease` samples it inside the store's write transaction, re-checking lease liveness, owner/run fencing, the exact native binding the worker evidence was gathered for, terminal state, pause and the custody ceiling. New stop codes: `BINDING_CHANGED`; lapse, pause, terminal and ceiling changes during external work stop with their usual codes. Never revives, adopts or extends custody.
+- Residual race (documented, not eliminated): Orca is a separate system, so a worker can exit between the `worker-list` read and the renewal commit. This is bounded by the TTL and re-read on the next wake. Synthetic tests only; this is not live pilot or full #25 acceptance evidence.
+
 ## 0.6.1 - 2026-12-11
 
 - Add interactive `learn eligibility` for `orca-improve` (#39): explicit eligible, incomplete, isolated, lifecycle-deduplicated/product-routed and reproduction-escalation outcomes, recorded denominators, unknown provenance, measured samples, and bounded next actions/owners. Reuse the existing learning and hypothesis ledger; no capture enablement, scheduler, paid inference, historical rewriting or safety-gate changes.

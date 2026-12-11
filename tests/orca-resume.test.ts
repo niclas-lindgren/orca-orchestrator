@@ -81,8 +81,17 @@ describe("worker classification (Orca 1.4 worker-list shape)", () => {
     expect(classifyWorker(row({ state: "ready", liveness: "live" }))).toBe("live");
     expect(classifyWorker(row({ state: "failed", liveness: "exited" }))).toBe("dead");
     expect(classifyWorker(row({ state: "failed", liveness: "unverifiable" }))).toBe("unverifiable");
-    expect(classifyWorker(row({ state: "succeeded" }))).toBe("dead");
-    expect(classifyWorker({ workerState: "active", resource: { worktreeId: "x" } })).toBe("live");
+  });
+  it("fails closed: missing or unrecognized liveness is unverifiable, never guessed from Task state", () => {
+    for (const worker of [{}, { state: "failed" }, { state: "ready" }, { state: "succeeded" }, { workerState: "stopped" }, { workerState: "active", resource: { worktreeId: "x" } }, { state: "ready", liveness: "" }, { state: "failed", liveness: "weird" }, null, undefined]) {
+      expect(classifyWorker(worker as never)).toBe("unverifiable");
+    }
+  });
+  it("explicit native liveness beats contradictory Task status", () => {
+    expect(classifyWorker(row({ state: "failed", liveness: "live" }))).toBe("live");
+    expect(classifyWorker(row({ state: "ready", liveness: "exited" }))).toBe("dead");
+    expect(classifyWorker(row({ state: "succeeded", liveness: "Unverifiable" }))).toBe("unverifiable");
+    expect(worktreeWorkerStatus([row({ state: "failed" })], "/w/issue-1")).toBe("unverifiable");
   });
   it("matches the exact worktree path, not a suffix of another one", () => {
     const rows = [row({ liveness: "live" })];
@@ -161,6 +170,9 @@ describe("resume report", () => {
     const unv = report(db, world({ workers: [wk("unverifiable")] }));
     expect(unv).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
     expect(unv.next.join("\n")).toMatch(/worker-read[\s\S]*send --to dispatch:[\s\S]*never a coordinator edit/);
+    const missing = report(db, world({ workers: [{ dispatchId: "ctx_1", taskId: "task_1", state: "failed", workspace: `repo::${path}` }] }));
+    expect(missing).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
+    expect(missing.next.join("\n")).not.toContain("--retry-of");
     const dead = report(db, world({ workers: [wk("exited")] }));
     expect(dead).toMatchObject({ recommendation: "RESTART_WORKER_ON_SAME_TASK", binding: { taskId: "task_1", dispatchId: "ctx_1" } });
     expect(dead.next.join("\n")).toContain("--retry-of ctx_1");

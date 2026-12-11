@@ -368,16 +368,26 @@ export function unbindNativeWorker(db, { issue, owner, runId, dispatchId, now = 
   });
 }
 
-export function renewLease(db, { issue, owner, runId, ttlMs = DEFAULT_TTL_MS, now = Date.now() }) {
+export function renewLease(db, { issue, owner, runId, ttlMs = DEFAULT_TTL_MS, now = Date.now, supervision = null }) {
   return immediate(db, () => {
     const current = row(db, issue);
-    if (!current || !holds(current, owner, runId) || !leaseLive(current, now)) {
+    // Sample after obtaining the write lock, not before native/path reads or lock waits.
+    const at = typeof now === "function" ? now() : now;
+    if (!current || !holds(current, owner, runId) || !leaseLive(current, at)) {
       return { ok: false, code: "LEASE_LOST" };
     }
+    if (supervision) {
+      const { binding, stateDir, maxCustodyMs } = supervision;
+      const keys = ["native_run_id", "native_task_id", "native_dispatch_id", "native_worktree", "native_bound_at"];
+      if (keys.some((key) => current[key] !== binding[key])) return { ok: false, code: "BINDING_CHANGED" };
+      if (["COMPLETE", "PARKED", "FAILED", "NEEDS_DECISION"].includes(current.state)) return { ok: false, code: "RUN_TERMINAL" };
+      if (isPaused(stateDir)) return { ok: false, code: "PAUSED" };
+      if (current.native_bound_at === null || at - current.native_bound_at > maxCustodyMs) return { ok: false, code: "CUSTODY_CEILING" };
+    }
     db.prepare("UPDATE runs SET lease_expires_at = ?, heartbeat_at = ?, updated_at = ? WHERE issue = ?").run(
-      now + ttlMs,
-      now,
-      now,
+      at + ttlMs,
+      at,
+      at,
       issue,
     );
     return { ok: true, run: row(db, issue) };
