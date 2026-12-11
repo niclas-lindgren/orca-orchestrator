@@ -406,9 +406,9 @@ function messageEntries(exec, cwd, pageId, url) {
 }
 
 /** The last rendered prompt is this intent's request AND it is newer than the intent's recorded baseline. */
-function isNewSubmission(entries, exactHash, looseHash, beforeLastId, beforeCount) {
+function isNewSubmission(entries, exactHash, looseHashes, beforeLastId, beforeCount) {
   const last = entries.at(-1);
-  if (!last || !sameMessage(last.text, exactHash, looseHash)) return false;
+  if (!last || !sameMessage(last.text, exactHash, looseHashes)) return false;
   // Ids survive virtualization; a rendered count does not. Fall back to the count only when no id was recorded.
   if (beforeLastId && last.id) return last.id !== beforeLastId;
   return entries.length === beforeCount + 1;
@@ -425,23 +425,49 @@ function submittedMessages(exec, cwd, pageId, url) {
 }
 
 // ChatGPT re-renders the submitted prompt with its own formatting: CRLF differences, paragraph breaks collapsed,
-// and line breaks inserted around links and punctuation. That makes the exact normalized hash differ for a
-// message delivered verbatim. The renderer-normalized hash below only undoes those observed rendering effects:
-// whitespace runs collapse to one space, and pure-punctuation or URL tokens are glued to their neighbours. Words
-// and numbers are never merged, so "issue 12 34" and "issue 1234" stay different messages.
-export const rendererNormalized = (text) =>
+// line breaks inserted around links and punctuation, and markdown formatting consumed (inline-code backticks are
+// not displayed at all). The exact normalized hash therefore differs for a message delivered verbatim. The
+// renderer-normalized hashes below undo only those observed rendering effects: whitespace runs collapse to one
+// space, spacing around brackets/quotes/closing punctuation is removed, and outer whitespace dropped by the page
+// is trimmed. Version 2 additionally removes backtick characters. Words, numbers and punctuation separators are
+// never merged, so "issue 12 34" and "issue 1234", a hyphen and a space, or "#43" and "#44" stay different
+// messages. The version-2 hash is stored beside the old one so intents recorded before this fix still reconcile.
+const legacyRendererNormalized = (text) =>
   String(text)
     .replace(/\r\n?/g, "\n")
     .replace(/\s+/g, " ")              // rendering collapses paragraph breaks and wraps lines
     .replace(/\s+(?=[([{<"\'`])/g, "")  // no space before an opening bracket or quote
     .replace(/([([{<"\'`])\s+/g, "$1")  // no space after one
     .replace(/\s+(?=[)\]}>.,;:!?\'"`])/g, ""); // no space before closing punctuation
+/** The pre-0.6.3 normalization, exported so a stored legacy loose hash remains testable. */
+export const rendererNormalizedLegacy = legacyRendererNormalized;
+// A backtick is markdown control syntax, not rendered text: ChatGPT displays `numeric-`now` callers` as
+// `numeric-now callers`. Remove them before applying the whitespace rules so both the request and the rendered
+// prompt take the same path. Trim because the rendered prompt does not carry the request file's trailing newline.
+export const rendererNormalized = (text) =>
+  legacyRendererNormalized(String(text).replace(/`/g, "")).trim();
 export const looseMessageHash = (text) => messageHash(rendererNormalized(text));
+export const legacyLooseMessageHash = (text) => messageHash(legacyRendererNormalized(text));
 /** A legacy intent has no loose hash; an operator-supplied exact prior request proves it without weakening the check. */
-const priorLooseHash = (intent, priorMessage) =>
-  intent?.looseHash ?? (priorMessage && messageHash(normDraft(priorMessage)) === intent?.messageHash ? looseMessageHash(priorMessage) : undefined);
-const sameMessage = (displayed, exactHash, looseHash) =>
-  messageHash(normDraft(displayed ?? "")) === exactHash || (Boolean(looseHash) && looseMessageHash(displayed ?? "") === looseHash);
+const priorLooseHashes = (intent, priorMessage) => {
+  const hashes = [intent?.looseHash, intent?.looseHashV2].filter((h) => typeof h === "string");
+  if (priorMessage && messageHash(normDraft(priorMessage)) === intent?.messageHash) {
+    hashes.push(legacyLooseMessageHash(priorMessage), looseMessageHash(priorMessage));
+  }
+  return [...new Set(hashes)];
+};
+const sameMessage = (displayed, exactHash, looseHashes = []) => {
+  const text = displayed ?? "";
+  if (messageHash(normDraft(text)) === exactHash) return true;
+  if (!looseHashes.length) return false;
+  return looseHashes.includes(looseMessageHash(text)) || looseHashes.includes(legacyLooseMessageHash(text));
+};
+// Reconciliation has the request file, so a stored legacy intent can be matched with the version-2 hash of the
+// exact request it already proves by messageHash; nothing recorded is rewritten.
+const intentLooseHashes = (intent, message) =>
+  message && intent?.messageHash === messageHash(normDraft(message))
+    ? [...new Set([...priorLooseHashes(intent), looseMessageHash(message)])]
+    : priorLooseHashes(intent);
 
 function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (!intent || intent.pageId !== pageId || intent.messageHash !== messageHash(normDraft(message))) {
@@ -483,7 +509,7 @@ function reconcileIntent(exec, cwd, pageId, message, intent) {
   if (intent.sentLastId !== undefined && lastEntry.id !== intent.sentLastId) {
     return refuse("SEND_UNCONFIRMED", "The conversation's newest prompt is not the one this page recorded as submitted; do not resend.");
   }
-  if (!isNewSubmission(submitted.entries, intent.messageHash, intent.looseHash ?? looseMessageHash(message), intent.beforeLastId, intent.beforeCount)) {
+  if (!isNewSubmission(submitted.entries, intent.messageHash, intentLooseHashes(intent, message), intent.beforeLastId, intent.beforeCount)) {
     return refuse("SEND_UNCONFIRMED", "The expected new user message is not uniquely visible after the recorded baseline. This is not proof of non-delivery; do not resend.");
   }
   const last = submitted.entries.at(-1);
@@ -551,7 +577,8 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (previous?.messageHash === messageHash(normDraft(message))) {
       const reconciled = reconcileIntent(exec, repoRoot, pageId, message, previous);
       // Resolve the placeholder to the conversation id ChatGPT assigned, so the wildcard is not reused later.
-      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url, ...(reconciled.lastId ? { sentLastId: reconciled.lastId } : {}) });
+      // The confirmation records the version-2 rendered-text hash too; the recorded request hash is not changed.
+      if (reconciled.ok) writeSendIntent(paths, { ...previous, state: "sent", sentUrl: reconciled.url, looseHashV2: looseMessageHash(message), ...(reconciled.lastId ? { sentLastId: reconciled.lastId } : {}) });
       return reconciled;
     }
     if (previous && previous.state !== "sent") return refuse("SEND_PENDING", "Reconcile the prior ambiguous request before sending a different message. No replay is authorized.");
@@ -577,10 +604,10 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
       return refuse("SEND_BASELINE_CHANGED", "The conversation's newest prompt is not the one this page recorded; inspect it before continuing.");
     }
     if (previous && (previous.pageId !== pageId || !sameConversation(previous.sentUrl, focused.url, previous.outsideProject === true) ||
-        !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHash(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
+        !isNewSubmission(baselineRead.entries, previous.messageHash, priorLooseHashes(previous, priorMessage), previous.beforeLastId, previous.beforeCount))) {
       const lastText = baselineRead.entries.at(-1)?.text ?? "";
-      if (previous && previous.looseHash === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
-          messageHash(normDraft(lastText)) !== previous.messageHash && priorLooseHash(previous, priorMessage) === undefined) {
+      if (previous && previous.looseHash === undefined && previous.looseHashV2 === undefined && previous.pageId === pageId && focused.url === previous.sentUrl &&
+          messageHash(normDraft(lastText)) !== previous.messageHash && priorLooseHashes(previous, priorMessage).length === 0) {
         return refuse("SEND_PRIOR_INTENT_LEGACY", "The previous request's stored intent predates whitespace-insensitive evidence, so its delivered message cannot be matched exactly (ChatGPT re-renders whitespace). Pass --prior-message-file with the exact earlier request file to prove the baseline, or start a fresh chat. Nothing was sent.");
       }
       return refuse("SEND_BASELINE_CHANGED", "The conversation changed since the last confirmed send; inspect it before continuing.");
@@ -662,7 +689,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     if (!currentEntries.ok) return currentEntries;
     if (JSON.stringify(currentEntries.entries) !== JSON.stringify(baselineRead.entries)) return refuse("SEND_BASELINE_CHANGED", "User messages changed while preparing the draft; nothing was sent.");
     const intent = { version: 1, pageId, url: focused.url, outsideProject: focused.outsideProject === true, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
-      messageHash: messageHash(normDraft(message)), looseHash: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
+      messageHash: messageHash(normDraft(message)), looseHash: legacyLooseMessageHash(message), looseHashV2: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
     // Failure/crash from this point is ambiguous even if the browser reports an error.
     writeSendIntent(paths, intent);
@@ -809,7 +836,7 @@ export function reviewRead({ repoRoot, exec = defaultExec, pageId, workspace, st
   const entries = messageEntries(exec, repoRoot, pageId, found.tab.url);
   if (!entries.ok) return entries;
   const last = entries.entries.at(-1);
-  if (!last || !sameMessage(last.text, intent.messageHash, intent.looseHash)) {
+  if (!last || !sameMessage(last.text, intent.messageHash, [intent.looseHash, intent.looseHashV2].filter((h) => typeof h === "string"))) {
     return refuse("READ_NOT_THE_RECORDED_REQUEST", "The last submitted prompt in this conversation is not the request this page recorded, so its reply cannot be attributed to that request; record the chat that was actually sent.");
   }
   if (intent.beforeLastId && last.id && last.id === intent.beforeLastId) {

@@ -78,6 +78,25 @@ No authority, lease, freshness, exact-head or evaluator safeguard was removed.
    their own browser and refuses (never silently falls back) when the desktop owns profiles. That
    refusal path is mocked in tests; creating a profiled tab on a real bridge was not exercised.
 
+## Review prompt rendering identity audit (0.6.3, issue #44)
+
+Rechecked Orca **1.4.302** on 2026-12-11: `orca --version`, `orca --help`, `orca agent-context --json`
+(433 commands, schema v1), `orca status --json` (appVersion 1.4.302 and host capabilities), `orca browser
+--help`, `orca tab --help`, `orca skills installed`, the version-matched `orchestration` and `orca-cli`
+guides, `orca-cli --reference references/browser.md`, and upstream `skill-guides/orca-cli/references/browser.md`,
+`docs/site/content/docs/cli/reference.mdx` and the ACP chat dialects (upstream main).
+
+Native browser commands only pin a page (`--page`), enforce the exact URL (`--expect-url`), and expose
+DOM-level `snapshot`/`eval`/`fill`/`click`. There is **no native ChatGPT conversation or prompt identity**, no
+message-hash comparison, and no primitive that decides whether a rendered page prompt equals a request file.
+Orca's structured-chat prompt ids (`_meta.promptId`) belong to Orca's own ACP agent chats, not to a ChatGPT
+web page driven through the browser. We keep the rendered-prompt comparison and the durable send intent as
+the missing safeguard. Version 2 only undoes observed markdown rendering: inline-code backticks are removed
+and outer whitespace is trimmed before the existing whitespace/bracket rules; words, numbers and meaningful
+separators are never merged, and the exact hash still distinguishes the request from its rendering.
+Re-check on upgrade; if Orca exposes a page prompt identity or markdown-stable text extraction, delete this
+normalizer.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

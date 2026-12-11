@@ -1,0 +1,21 @@
+Independent review of niclas-lindgren/orca-orchestrator PR #43, issue #25, exact head da71fae6d304f7cf03670abd233ca2cbeec9c06a, base 5e7b5e0f11ffcdbf2f17c23030657b1404f9cf55.
+Read the pushed PR, its files, CI and the live issue yourself; if anything is inaccessible say UNPROVEN.
+Do not modify GitHub or source.
+
+Focus (pointers, not excerpts):
+- src/orca/workers.mjs: classifyWorker no longer guesses live/dead from Task state; missing or unrecognized native liveness returns unverifiable.
+- src/auto/state.mjs: renewLease now accepts a clock function and optional supervision context; inside the write transaction it checks lease liveness, owner/run, exact native binding, terminal state, pause and custody ceiling (new BINDING_CHANGED).
+- src/orca/supervise.mjs: samples the clock after external worker-list/path reads, passes the gathered binding into renewal, maps refusal codes to stop results.
+- src/orca/cli.mjs: supervise now receives a clock function instead of one captured timestamp.
+- tests/orca-resume.test.ts, tests/orca-dispatcher.test.ts, tests/orca-supervise.test.ts: fail-closed liveness cases, stale-clock expiry, rebinding, adoption, pause, terminal and ceiling during external work; two legacy expectations changed.
+- CHANGELOG.md 0.6.2, package versions, docs/native-alternatives.md audit note.
+
+Acceptance criteria (verbatim from the live issue):
+Move renewal and blocker notifications away from LLM polling, using supported native events and reconciliation on the execution host. Establish explicit host/session ownership and fencing; never let a detached heartbeat perpetuate abandoned custody indefinitely. Bound renewal to authorized live custody, stop on loss/uncertainty, preserve provisional bindings, reconcile after restart and never infer exit from silence. Validate long review/CI waits, coordinator crash, server restart, adoption, disconnected UI and duplicate supervisors. Native Orca remains lifecycle owner.
+Required delivery evidence: implement the smallest compatible slice; document native API/runtime evidence, limitations, affected policy and dependencies. Preserve existing authority, lease, fresh independent review, exact-head verification, required CI, repair limits and safe cleanup. Fail closed on unknown state. No new worker lifecycle engine or permissions implied by this issue. Add focused regression and relevant live/integration evidence, distinguish simulated tests from actual runtime proof, update canonical docs and required release metadata, run npm run check and independent exact-head review. No paid experiment, production install or publication without explicit approval.
+
+Protected-domain boundaries and non-goals (verbatim): This delivery claims only a narrow custody-safety slice, not full #25 acceptance; it must not lower the three-occurrence or any test threshold, weaken authority, leases, fresh review, exact-head verification, CI or cleanup, change evaluator baselines or fixtures, add a scheduler or second lifecycle engine, or claim live-pilot or effectiveness evidence. Cross-system races that cannot be made atomic must be documented rather than hidden.
+
+Specific questions to check: does any caller of classifyWorker or worktreeWorkerStatus now treat unknown liveness as a completed/failed worker in a way that permits cleanup, retry, dispatch progress or lease release? Does renewLease still behave correctly for its numeric-now callers (src/auto/cli.mjs renew path, tests)? Can a stale binding or a run adopted mid-flight still renew? Is the clock really sampled under the write lock rather than reused from before external I/O? Are the changed legacy test expectations justified rather than weakening coverage?
+
+Report concrete reachable defects with file:line, an exact fix and confidence, blocking findings first, then optional improvements, then APPROVE or REQUEST_CHANGES for this exact head only. End your reply with VERDICT_COMPLETE.

@@ -80,6 +80,7 @@ type State = {
   disabledUntilDraft?: boolean;
   messages?: string[];
   messageIds?: string[];
+  renderSubmitted?: (text: string) => string;
 };
 
 function fakeOrca(over: Partial<State> = {}) {
@@ -166,9 +167,10 @@ function fakeOrca(over: Partial<State> = {}) {
       if (expr.includes("submittedPromptEntries")) {
         const messages = state.messages ?? [];
         const ids = state.messageIds;
-        return ok({ result: JSON.stringify(messages.map((text, i) => ({ id: ids ? ids[i] : `id-${i}-${text.length}`, text }))) });
+        const render = (text: string) => (state.renderSubmitted ? state.renderSubmitted(text) : text);
+        return ok({ result: JSON.stringify(messages.map((text, i) => ({ id: ids ? ids[i] : `id-${i}-${text.length}`, text: render(text) }))) });
       }
-      if (expr.includes("submittedUserMessages")) return ok({ result: JSON.stringify(state.messages ?? []) });
+      if (expr.includes("submittedUserMessages")) return ok({ result: JSON.stringify((state.messages ?? []).map((text) => (state.renderSubmitted ? state.renderSubmitted(text) : text))) });
       // A scoped reply expression asks for one turn by prompt id; the fake has no DOM, so it reports it missing
       // unless the test supplies the reply for that exact id.
       if (expr.includes("data-accepted-prompt-id=")) {
@@ -439,6 +441,38 @@ describe("orca review browser", () => {
         message: "a\n\nb",
       }),
     ).toMatchObject({ ok: true });
+  });
+
+  it("confirms a delivered request whose markdown inline code the page renders without backticks", () => {
+    const f = fakeOrca({ renderSubmitted: (text) => text.replace(/`/g, "").replace(/\n$/, "") });
+    const message = "Check whether renewLease still works for its numeric-`now` callers.\n";
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message })).toMatchObject({ ok: true, submission: "confirmed" });
+    expect(f.state.messages).toEqual([message]);
+  });
+
+  it("still refuses a rendered prompt that differs by a word or number", () => {
+    const f = fakeOrca({ renderSubmitted: (text) => text.replace("callers", "callerz") });
+    expect(reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message: "Check numeric-`now` callers." })).toMatchObject({ ok: false, code: "SEND_UNCONFIRMED" });
+  });
+
+  it("reconciles a legacy ambiguous inline-code intent without a click and then binds its review read", () => {
+    const dir = join(stateRoot, "legacy-inline");
+    const message = "Check whether renewLease still works for its numeric-`now` callers.\n";
+    const renderedMessage = message.replace(/`/g, "").replace(/\n$/, "");
+    const f = fakeOrca({ url: CHAT, messages: [renderedMessage], replies: ["No blocking defect. ChatGPT can make mistakes"] });
+    const digest = messageHash(message.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "\n\n").trim());
+    writeSendIntent(sendStatePaths(dir, PAGE), {
+      version: 1, pageId: PAGE, url: PROJECT, outsideProject: false, beforeCount: 0,
+      messageHash: digest, looseHash: "0".repeat(64), history: [], state: "attempted", click: "ok",
+      createdAt: new Date().toISOString(),
+    });
+    const reconciled = reviewSend({ repoRoot: ".", exec: f.exec, pageId: PAGE, message, stateDir: dir });
+    expect(reconciled).toMatchObject({ ok: true, submission: "confirmed", reconciled: true });
+    expect(f.calls.some((call) => call.startsWith("click"))).toBe(false);
+    const record = JSON.parse(readFileSync(sendStatePaths(dir, PAGE).record, "utf8"));
+    // The legacy loose hash is preserved; the new evidence is recorded beside it.
+    expect(record).toMatchObject({ state: "sent", sentUrl: CHAT, looseHash: "0".repeat(64), looseHashV2: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(reviewRead({ repoRoot: ".", exec: f.exec, pageId: PAGE, stateDir: dir })).toMatchObject({ ok: true, pageId: PAGE });
   });
 
   it("extracts meaningful text from ProseMirror structure without layout artifacts", () => {

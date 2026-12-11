@@ -19,6 +19,7 @@ export function readSendIntent(paths) {
         !Number.isSafeInteger(record.beforeCount) || record.beforeCount < 0 ||
         !["attempted", "sent"].includes(record.state) || typeof record.url !== "string" ||
         (record.looseHash !== undefined && !/^[a-f0-9]{64}$/.test(record.looseHash)) ||
+        (record.looseHashV2 !== undefined && !/^[a-f0-9]{64}$/.test(record.looseHashV2)) ||
         (record.history !== undefined && (!Array.isArray(record.history) || record.history.some((h) => !/^[a-f0-9]{64}$/.test(h)))) ||
         (record.state === "sent" && typeof record.sentUrl !== "string")) {
       throw new Error("Invalid review send intent");

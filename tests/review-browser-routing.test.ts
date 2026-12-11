@@ -383,7 +383,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
     const path = sendStatePaths(stateDir, "p").record;
     const record = JSON.parse(readFileSync(path, "utf8"));
-    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, looseHashV2: undefined, messageHash: messageHashFor("first request") }));
     f.state.messages = ["first\nrequest"];
     expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
@@ -565,7 +565,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
     const path = sendStatePaths(stateDir, "p").record;
     const record = JSON.parse(readFileSync(path, "utf8"));
-    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, looseHashV2: undefined, messageHash: messageHashFor("first request") }));
     f.state.messages = ["first\nrequest"];
     expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
@@ -726,7 +726,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
     const path = sendStatePaths(stateDir, "p").record;
     const record = JSON.parse(readFileSync(path, "utf8"));
-    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, looseHashV2: undefined, messageHash: messageHashFor("first request") }));
     f.state.messages = ["first\nrequest"];
     expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
@@ -887,7 +887,7 @@ describe("send evidence when the page is not ready or the click fails", () => {
     // Simulate an intent written by an older build: no loose hash, and ChatGPT re-rendered the whitespace.
     const path = sendStatePaths(stateDir, "p").record;
     const record = JSON.parse(readFileSync(path, "utf8"));
-    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, messageHash: messageHashFor("first request") }));
+    writeFileSync(path, JSON.stringify({ ...record, looseHash: undefined, looseHashV2: undefined, messageHash: messageHashFor("first request") }));
     f.state.messages = ["first\nrequest"];
     expect(reviewSend({ ...options(f), message: "second request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
     expect(reviewSend({ ...options(f), message: "second request", priorMessage: "not the first request" })).toMatchObject({ ok: false, code: "SEND_PRIOR_INTENT_LEGACY" });
