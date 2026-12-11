@@ -25,14 +25,52 @@ limitation and never claim independent security merely from these instructions.
 In the **source** project (any repository using the shared Orca package):
 
 ```sh
-orca-orchestrator learn report
-orca-orchestrator learn propose --min-occurrences 3
+orca-orchestrator learn eligibility
+# Only for ELIGIBLE_RECURRING_OPPORTUNITY, after inspecting the assessment:
 orca-orchestrator learn packet --id <category:key> --min-occurrences 3
 ```
 
 Inspect `learn report` observation coverage, unknown provenance and measured sample counts before interpreting recurrence. A missing terminal observation may be active or omitted, not a failed run; command retries are not unique defects. Explicitly retracted reviewer findings are excluded from proposals; downgraded findings use final severity, and legacy `unspecified` dispositions are not proof of confirmation. Compare version/workflow/review-mode cohorts only as observational signals, not causal improvements. Do not enable capture in another repository or export its metadata without permission.
 
-If there are no eligible proposals, stop with a report. Do not fabricate
+Every invocation must first persist the bounded local `learn eligibility` result.
+It is an assessment, **not a successful proposer run**. Report the receipt path,
+fingerprint, explicit assessment, denominators (including distinct-run and
+independent-issue counts), unknown provenance, per-metric measured samples,
+missing evidence, next actor and bounded safe next action. Keep the receipt local;
+like a packet, stable finding keys may disclose private metadata.
+
+- `ELIGIBLE_RECURRING_OPPORTUNITY`: select one opportunity, inspect its packet and
+  validate that it represents at least three independent incidents, not retries,
+  mentions or review rounds of one incident. Three distinct runs **and** issues
+  are the conservative eligibility proxy; the existing packet alone is not eligibility.
+- `INCOMPLETE_EVIDENCE`: cannot assess absence of friction. Route missing capture,
+  provenance, findings or measured review attribution to #15/#16 and the named
+  source coordinator/capture maintainer. Inspect existing receipts only; do not
+  rewrite historical observations, infer metrics, enable capture, spend on more
+  inference or repeatedly invoke the proposer to fill the gap.
+- `NO_OBSERVED_RECURRING_OPPORTUNITY`: recorded evidence is isolated, not proof
+  there is no friction. Abstain; no authorized additional collection action is
+  available unless separately directed. Do not manufacture more occurrences.
+- `ROUTED_OR_DEDUPLICATED`: inspect existing hypothesis lifecycle (#18/#19) or
+  route product defects to the product maintainer. Already adopted/fixed work is
+  not a new candidate; adoption alone does not prove effectiveness. Findings
+  marked `fixed` remain historical evidence, not proof the current code is broken.
+- `ESCALATION_REQUIRED`: `learn eligibility --request reproduction` records an
+  operator-directed reproducible-defect request, **not authorization**. This
+  separate candidate path is not implemented. Escalate for explicit bounded live
+  authorization and protected-area direction, a reproduced failing regression
+  test, normal independent evaluation/review and draft-only publication; never
+  silently bypass recurrence or self-merge.
+
+An unchanged fingerprint permits abstention without a retry loop. Reuse existing
+hypothesis IDs/lifecycle rather than making duplicate candidates. The assessment
+never changes lifecycle state, starts a scheduler or authorizes collection. The
+receipt is written `PENDING` before assessment and atomically replaced with
+`ASSESSMENT_COMPLETE` or `FAILED`; pending after interruption is **not success**.
+If the delegate exits with SIGTERM/143, preserve the receipt and diagnose runtime
+termination separately; do not attribute it to skill prose without evidence.
+
+If there are no eligible proposals, stop with this actionable report. Do not fabricate
 observations or lower the threshold to make work appear. Verify the selected
 hypothesis against actual code, existing tests and the outcome of affected
 runs. A repeated finding can be a product bug rather than an orchestrator bug:

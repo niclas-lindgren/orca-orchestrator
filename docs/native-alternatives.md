@@ -22,6 +22,22 @@ Orca covers the safeguard it provides.
 | `verify-head`, `merge`, PR/issue reads | `orca worktree set --pr`, `linkedPR` | Native only links a PR. Head SHA, review and merge are `gh`. |
 | Review browser flow | `orca tab`, `eval`, `fill`, `click` | Already built on the native primitives; only chat identity/exact-head logic is ours. |
 
+## Interactive improvement eligibility audit (0.6.1, issue #39)
+
+Rechecked Orca **1.4.302** on 2026-12-11: `orca --help`, `orca agent-context`,
+`orca status --json` host capabilities, `orca orchestration --help`,
+`orca skills --help`, `orca skills installed`, bundled `orca-cli` and
+`orchestration` full guides, and upstream `skill-guides/orchestration.md` plus
+`docs/site/content/docs/` index (upstream HEAD
+`0ad62adcefda2688a25a6f7b3a8057c4cb64cc88`). No native command/schema or bundled
+procedure provides repository-learning recurrence eligibility, missing-evidence
+routing or hypothesis-ledger deduplication. Native lifecycle, workers and run
+custody remain native; no scheduler or capture system is added here.
+`learn eligibility` reads the existing local learning/hypothesis contracts and
+writes only a bounded latest assessment receipt. Re-check this seam on upgrades;
+replace it if native Orca supplies the same eligibility/provenance boundary.
+No authority, lease, freshness, exact-head or evaluator safeguard was removed.
+
 ## Native capabilities adopted (0.5.21)
 
 1. **Capability detection.** `review-diagnostics` now reports `capabilities` from `orca status --json`

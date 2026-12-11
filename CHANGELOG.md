@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 - 2026-12-11
+
+- Add interactive `learn eligibility` for `orca-improve` (#39): explicit eligible, incomplete, isolated, lifecycle-deduplicated/product-routed and reproduction-escalation outcomes, recorded denominators, unknown provenance, measured samples, and bounded next actions/owners. Reuse the existing learning and hypothesis ledger; no capture enablement, scheduler, paid inference, historical rewriting or safety-gate changes.
+- Keep the three-independent-occurrence minimum (distinct runs and issues as a conservative incident proxy). Operator-directed reproducible defects remain escalation-only, never an implicit recurrence bypass. Existing aggregate proposer/packet APIs remain unchanged.
+- Persist a local bounded latest assessment receipt before work (`PENDING`), then atomically record completion/failure. Unchanged fingerprints allow abstention; assessment completion never claims proposer success. Add regression cases including real delegate SIGTERM interruption. No effectiveness claim or publication authority is implied.
+
 ## 0.6.0 - 2026-12-10
 
 - **Removed the `orca-flow` skill; `orca-fleet` is now the single delivery skill.** One issue is a wave of one, with every guard unchanged (claim, authority, fresh exact-head review, `verify-head`, `--match-head-commit` merge, cleanup). `orca-flow` was not invoked by name by any consumer. The flow-only procedures moved into `orca-fleet/SKILL.md`: the worker-harness section (anchor `#worker-harness`), the take-over recommendations (`ATTACH_LIVE_WORKER`, `WORKER_COMPLETED`, `RESTART_WORKER_ON_SAME_TASK`, `LAUNCH_WORKER_IN_EXISTING_WORKTREE`, `RECREATE_WORKTREE_FOR_BRANCH`, `CLEANUP`), the operator fix-request routing, `orca supervise` renewal, founder-resume and fail-closed wording.

@@ -8,6 +8,7 @@ export { openLearningDb } from "./storage.mjs";
 import { recordUsage, usageReport, validateUsage } from "./usage.mjs";
 import { LIFECYCLE_COMMANDS, runLifecycle } from "./lifecycle-cli.mjs";
 import { createImprovementPacket } from "./packet.mjs";
+import { assessEligibility, eligibilityReceiptPath, writeEligibilityReceipt } from "./eligibility.mjs";
 
 const OUTCOMES = new Set(["merged", "blocked", "failed", "abandoned"]);
 const CATEGORIES = new Set(["review", "qa", "workflow", "tool", "security"]);
@@ -194,17 +195,19 @@ function flagsFrom(args, keys) {
 export function runLearn(argv, { repoRoot }) {
   const [command, ...rest] = argv;
   if (LIFECYCLE_COMMANDS.includes(command)) return runLifecycle(argv, { repoRoot });
-  if (!["start", "record", "usage", "report", "propose", "packet"].includes(command))
-    return invalid("usage: learn <start --input file|record --input file|usage --input file|report|propose [--min-occurrences N]|packet --id category:key [--min-occurrences N]>");
+  if (!["start", "record", "usage", "report", "propose", "packet", "eligibility"].includes(command))
+    return invalid("usage: learn <start --input file|record --input file|usage --input file|report|eligibility [--request reproduction]|propose [--min-occurrences N]|packet --id category:key [--min-occurrences N]>");
   const parsed = flagsFrom(rest, ["start", "record", "usage"].includes(command) ? ["--input"] :
     command === "packet" ? ["--id", "--min-occurrences"] :
-    command === "propose" ? ["--min-occurrences"] : []);
+    command === "propose" ? ["--min-occurrences"] : command === "eligibility" ? ["--request"] : []);
   if (parsed.error) return invalid(parsed.error);
   const flags = parsed.flags;
   if (["start", "record", "usage"].includes(command) && !flags["--input"])
     return invalid(`${command} requires --input <json-file>`);
   if (command === "packet" && !flags["--id"])
     return invalid("packet requires --id <category:key>");
+  if (command === "eligibility" && flags["--request"] !== undefined && flags["--request"] !== "reproduction")
+    return invalid("eligibility --request only accepts reproduction (escalation, not authorization)");
   let observation;
   if (["start", "record", "usage"].includes(command)) {
     try {
@@ -224,6 +227,25 @@ export function runLearn(argv, { repoRoot }) {
   let db;
   try {
     const repo = repoSlug();
+    if (command === "eligibility") {
+      const path = eligibilityReceiptPath(repoRoot, repo);
+      let prior;
+      try { prior = JSON.parse(readFileSync(path, "utf8")); } catch { /* no prior receipt */ }
+      writeEligibilityReceipt(path, { status: "PENDING", proposerRunSucceeded: false });
+      try {
+        db = openLearningDb(repoRoot);
+        db.exec("BEGIN");
+        const result = assessEligibility(db, repo, learningReport(db, repo), { reproductionRequested: flags["--request"] === "reproduction" });
+        db.exec("COMMIT");
+        const receipt = { ...result, status: "ASSESSMENT_COMPLETE",
+          unchanged: prior?.status === "ASSESSMENT_COMPLETE" && prior.fingerprintSha256 === result.fingerprintSha256 };
+        writeEligibilityReceipt(path, receipt);
+        return { code: 0, result: { ...receipt, receiptPath: path } };
+      } catch (error) {
+        writeEligibilityReceipt(path, { status: "FAILED", proposerRunSucceeded: false, code: "ELIGIBILITY_UNAVAILABLE" });
+        throw error;
+      }
+    }
     db = openLearningDb(repoRoot);
     if (["start", "record", "usage"].includes(command)) {
       const result = command === "start" ? registerLearningRun(db, repo, observation) : command === "usage" ? recordUsage(db, repo, observation) : recordObservation(db, repo, observation);
