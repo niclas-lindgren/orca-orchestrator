@@ -12,7 +12,7 @@ const TTL = 30 * 60_000;
 describe("deterministic supervision wake", () => {
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "orca-sup-")); });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
   const wt = () => { const p = join(dir, "wt"); mkdirSync(p, { recursive: true }); return p; };
   const setup = (bind: string | null = "ctx_1") => {
     const db = openState(":memory:");
@@ -168,6 +168,28 @@ describe("deterministic supervision wake", () => {
     expect(go(setup(), exec(live()), { ttlMs: 24 * 60 * 60_000 })).toMatchObject({ ok: false, code: "INVALID_ARGS" });
     expect(parseArgs(["supervise", "--issue", "7", "--owner", "a", "--run", "r1", "--ttl-min", "10"])).toMatchObject({ command: "supervise", ttlMs: 600_000 });
     expect(parseArgs(["supervise", "--issue", "7", "--owner", "a"])).toHaveProperty("error");
+  });
+
+  it("reports pending check recommendation on successful renewal", () => {
+    const db = setup();
+    const r = go(db, exec(live()));
+    expect(r).toMatchObject({ ok: true, renewed: true, code: "RENEWED", pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>" });
+  });
+
+  it("includes stall diagnosis when diagnose is enabled", () => {
+    const db = setup();
+    const r = go(db, exec(live()), { diagnose: true });
+    expect(r).toHaveProperty("stallDiagnosis");
+    expect(typeof r.stallDiagnosis).toBe("object");
+    expect(r.stallDiagnosis).toHaveProperty("totalStalled");
+    expect(r.stallDiagnosis).toHaveProperty("byReason");
+    expect(r.stallDiagnosis).toHaveProperty("details");
+  });
+
+  it("omits stall diagnosis when diagnose is false", () => {
+    const db = setup();
+    const r = go(db, exec(live()), { diagnose: false });
+    expect(r.stallDiagnosis).toBeNull();
   });
 });
 

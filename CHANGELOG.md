@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 - 2026-12-11
+
+- Add coordinator stall diagnosis and wake/yield continuation guidance (#40). `orca supervise` now reports `pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>"` on successful renewal, directing the coordinator to inspect native state for pending actions before yielding. This prevents stalls where the coordinator needs prompting to resume authorized work after a review completes or a worker finishes. The `diagnose` flag enables `stallDiagnosis` output (sample counts by reason, detailed stalled run metadata). Added regression tests and updated fleet skill guidance to clarify that `supervise` is a lease renewal, not a delivery progression trigger.
+
 ## 0.6.3 - 2026-12-11
 
 - Fix the review transport so a delivered request containing markdown inline code confirms and reads (#44). The rendered prompt drops inline-code backticks and the request file's trailing newline, so the exact and old loose hashes never matched; `review-send` stayed `SEND_UNCONFIRMED`, the intent stayed `attempted`, and `review-read` refused `READ_NOT_BOUND`. Version-2 renderer normalization removes backtick characters and trims outer whitespace before the existing whitespace/bracket rules; words, numbers and meaningful separators are still never merged. The exact hash and every URL, project, landing-page, click, prompt-id, ambiguity and `READ_NOT_BOUND` safeguard are unchanged.

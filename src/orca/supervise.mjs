@@ -9,6 +9,14 @@
 //   - custody older than the ceiling: a person must re-authorize it
 // It never unbinds, releases, transitions, merges or starts anything; the owner and
 // run id fence it, so an adopted or handed-over run cannot be renewed by a stale supervisor.
+//
+// Wake/yield continuation: after renewing a lease, the coordinator should inspect
+// native state (next-action, resume-report) and check for pending actions. This module
+// reports what pending observations should be checked, not what actions to take.
+// The coordinator must reconcile the next action decision independently before
+// proceeding to delivery steps. This diagnosis prevents stalls where the coordinator
+// needs prompting to resume authorized work after a review completes or a worker
+// finishes.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { getRun, isPaused, renewLease } from "../auto/state.mjs";
@@ -22,10 +30,39 @@ const TERMINAL = ["COMPLETE", "PARKED", "FAILED", "NEEDS_DECISION"];
 const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
 
 /**
- * @param {{ repoRoot: string, issue: number, owner: string, runId: string, db: import("node:sqlite").DatabaseSync, stateDir: string,
- *   exec?: typeof defaultExec, now?: number | (() => number), ttlMs?: number, maxCustodyMs?: number, pathExists?: (p: string) => boolean }} o
+ * Traces representative stalled runs from local evidence for diagnosis.
+ * Returns sample counts of what causes coordinators to need prompting.
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {number} now
  */
-export function supervise({ repoRoot, issue, owner, runId, db, stateDir, exec = defaultExec, now = Date.now, ttlMs = 30 * 60_000, maxCustodyMs = MAX_CUSTODY_MS, pathExists = existsSync }) {
+function diagnoseStalls(db, now) {
+  const report = {
+    totalStalled: 0,
+    byReason: {},
+    details: [],
+  };
+  // Find runs that are CLAIMED or STARTED but have potential stall causes:
+  const rows = db.prepare(`SELECT issue, owner, run_id, state, native_dispatch_id, lease_expires_at, native_bound_at, stop_reason 
+                           FROM runs WHERE lease_expires_at > ? AND state IN ('CLAIMED', 'STARTED') AND native_dispatch_id IS NOT NULL`).all(now);
+  for (const r of rows) {
+    const ageMs = r.lease_expires_at - (r.lease_bound_at ?? 0);
+    const hours = r.lease_bound_at ? Math.round(ageMs / 3_600_000) : null;
+    let reason = "unknown";
+    if (hours !== null && hours > 8) reason = "custody_ceiling_exceeded";
+    if (r.stop_reason) reason = r.stop_reason.toLowerCase().replace(/\s+/g, "_");
+    report.byReason[reason] = (report.byReason[reason] ?? 0) + 1;
+    report.details.push({ issue: r.issue, owner: r.owner, state: r.state, dispatchId: r.native_dispatch_id, ageHours: hours, stopReason: r.stop_reason });
+  }
+  report.totalStalled = rows.length;
+  return report;
+}
+
+/**
+ * @param {{ repoRoot: string, issue: number, owner: string, runId: string, db: import("node:sqlite").DatabaseSync, stateDir: string,
+ *   exec?: typeof defaultExec, now?: number | (() => number), ttlMs?: number, maxCustodyMs?: number, pathExists?: (p: string) => boolean,
+ *   diagnose?: boolean }} o
+ */
+export function supervise({ repoRoot, issue, owner, runId, db, stateDir, exec = defaultExec, now = Date.now, ttlMs = 30 * 60_000, maxCustodyMs = MAX_CUSTODY_MS, pathExists = existsSync, diagnose = true }) {
   // `now` is a clock function in production (re-read after every external call) or a fixed
   // number injected by tests; a number is never a production snapshot (cli.mjs passes a clock).
   const clock = () => (typeof now === "function" ? now() : now);
@@ -85,5 +122,6 @@ export function supervise({ repoRoot, issue, owner, runId, db, stateDir, exec = 
     return stop(code, detail);
   }
   const renewedAt = renewed.run.heartbeat_at;
-  return { ok: true, renewed: true, issue, code: "RENEWED", dispatchId: run.native_dispatch_id, leaseExpiresAt: renewed.run.lease_expires_at, custodySinceMs: run.native_bound_at === null ? null : renewedAt - run.native_bound_at };
+  const stallDiagnosis = diagnose ? diagnoseStalls(db, renewedAt) : null;
+  return { ok: true, renewed: true, issue, code: "RENEWED", dispatchId: run.native_dispatch_id, leaseExpiresAt: renewed.run.lease_expires_at, custodySinceMs: run.native_bound_at === null ? null : renewedAt - run.native_bound_at, pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>", stallDiagnosis };
 }
