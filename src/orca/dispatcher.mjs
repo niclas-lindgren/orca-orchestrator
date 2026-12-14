@@ -48,7 +48,7 @@ export const statusFile = (stateDir) => join(dispatcherDir(stateDir), "status.js
 
 /** @typedef {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} Exec */
 /** @type {Exec} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+const defaultExec = (command, args, cwd, options) => spawnSync(command === "orca" ? process.env.ORCA_CLI_COMMAND || command : command, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
 
 function readJson(file) {
   try {
@@ -239,7 +239,7 @@ function workerStatus(workers, worktree) {
 export function reconcile({ repoRoot, stateDir, exec, now }) {
   const auto = [...AUTO_COMMAND];
   const lease = execJson(exec, auto[0], [...auto.slice(1), "status"], repoRoot);
-  const workersRead = execJson(exec, "orca", ["orchestration", "worker-list", "--include-remote", "--json"], repoRoot);
+  const workersRead = execJson(exec, "orca", ["orchestration", "worker-list", "--environment", "local", "--include-remote", "--json"], repoRoot);
   const reliable = lease.ok && workersRead.ok;
   const leases = lease.ok ? (lease.value.runs ?? []) : [];
   const workers = workersRead.ok ? (workersRead.value.result?.workers ?? workersRead.value.workers ?? []) : [];

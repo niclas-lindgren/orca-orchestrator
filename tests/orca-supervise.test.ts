@@ -173,7 +173,7 @@ describe("deterministic supervision wake", () => {
   it("reports pending check recommendation on successful renewal", () => {
     const db = setup();
     const r = go(db, exec(live()));
-    expect(r).toMatchObject({ ok: true, renewed: true, code: "RENEWED", pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>" });
+    expect(r).toMatchObject({ ok: true, renewed: true, code: "RENEWED", pendingCheck: "orca next-action --issue 7; orca resume-report --issue 7" });
   });
 
   it("includes stall diagnosis when diagnose is enabled", () => {
@@ -181,9 +181,19 @@ describe("deterministic supervision wake", () => {
     const r = go(db, exec(live()), { diagnose: true });
     expect(r).toHaveProperty("stallDiagnosis");
     expect(typeof r.stallDiagnosis).toBe("object");
-    expect(r.stallDiagnosis).toHaveProperty("totalStalled");
-    expect(r.stallDiagnosis).toHaveProperty("byReason");
-    expect(r.stallDiagnosis).toHaveProperty("details");
+    expect(r.stallDiagnosis).toEqual({ totalStalled: 0, byReason: {}, details: [] });
+    expect(r.pendingCheck).toBe("orca next-action --issue 7; orca resume-report --issue 7");
+  });
+
+  it("counts observed blockers and measures age from native binding, not lease expiry", () => {
+    const db = setup();
+    for (const [issue, dispatchId] of [[8, "ctx_old"], [9, "pending:old"]] as const) {
+      claimIssue(db, { issue, owner: "other", runId: `r${issue}`, now: T0 });
+      bindNativeWorker(db, { issue, owner: "other", runId: `r${issue}`, nativeRunId: "run_other", taskId: `t${issue}`, dispatchId, worktree: `path:${wt()}-${issue}`, now: T0 });
+      db.prepare("UPDATE runs SET native_bound_at = ? WHERE issue = ?").run(T0 - 9 * 3_600_000, issue);
+    }
+    const r = go(db, exec(live()));
+    expect(r.stallDiagnosis).toMatchObject({ totalStalled: 1, byReason: { custody_ceiling_exceeded: 1 }, details: [{ issue: 8, ageHours: 9 }] });
   });
 
   it("omits stall diagnosis when diagnose is false", () => {

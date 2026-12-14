@@ -19,7 +19,7 @@ Orca covers the safeguard it provides.
 | `supervise`, `supervise-unit`, `tick` | `orca automations` (cron, `--precheck`) | Every automation run launches an agent; there is no deterministic no-LLM wake. The lease being renewed is ours. |
 | `fleet-control` pause/resume | native automatic-work pause | Native pause covers automatic restores, not our new-dispatch gate. |
 | `learn` usage/cost | status-bar usage tracking | Native tracks provider quota/rate limits, with no per-issue attributable token/cost record and no CLI. |
-| `verify-head`, `merge`, PR/issue reads | `orca worktree set --pr`, `linkedPR` | Native only links a PR. Head SHA, review and merge are `gh`. |
+| `verify-head`, `merge`, PR/issue reads | [Orca hosted reviews](https://orca.dev/docs/review/github), `orca worktree set --pr` | Orca links PRs and surfaces issues, checks, review and merge/queue UI. The installed CLI provides workspace metadata, not a policy-bound verify or merge receipt. The guard uses `gh` for fresh revision/check evidence and a head-matched merge. |
 | Review browser flow | `orca tab`, `eval`, `fill`, `click` | Already built on the native primitives; only chat identity/exact-head logic is ours. |
 
 ## Liveness and supervision renewal audit (0.6.2, issue #25)
@@ -96,6 +96,14 @@ and outer whitespace is trimmed before the existing whitespace/bracket rules; wo
 separators are never merged, and the exact hash still distinguishes the request from its rendering.
 Re-check on upgrade; if Orca exposes a page prompt identity or markdown-stable text extraction, delete this
 normalizer.
+
+## Delivery boundary recheck (0.6.5)
+
+Checked Orca **1.4.302** with CLI help, `agent-context` (433 commands), `status --json`, installed and bundled skills, and [upstream orchestration](https://orca.dev/docs/cli/orchestration), [hosted review](https://orca.dev/docs/review/github) and [Bots](https://orca.dev/docs/bots) documentation.
+
+- **Launch and recovery:** native `worker-list`/`worker-show` supply dispatch liveness; `worktree ps` supplies an additional workspace census (open agents and live/unverifiable terminal counts) and an exact host-qualified address. Dispatch absence alone does not prove occupancy. `launch-check` and the opt-in dispatcher use the read-only local census and fail closed if the target is missing, ambiguous, occupied or the page is truncated. The remaining gap is a single Orca operation that atomically joins workspace occupancy and native start to our repository lease. Keep the lease and provisional binding; the census is not a reservation. Use native `request-show` for lost startup acknowledgements and `agent models` for the launch catalog; neither is a custom retry or live-switch mechanism.
+- **Wakes:** native worker mail wakes coordinators. A rendered lease-supervision timer only checks/renews the lease; it does not deliver worker mail, observe ChatGPT browser replies, or wake a coordinator turn. Orca Bots and automations can handle operator-configured event/schedule intake, but they do not supply the exact browser-review receipt or a deterministic lease-renewal wake. Do not add another mailbox poller.
+- **Merge:** the optional typed merge rechecks the current base against the verification receipt before requesting GitHub's head-matched merge. The base check is not atomic with GitHub's merge; native hosted review/queue UI does not supply this package's independent ChatGPT provenance, authority or lease. The standard fleet flow still verifies review itself; typed `review-authorize` remains an attestation, not independently verified evidence.
 
 ## Native capabilities still not used
 

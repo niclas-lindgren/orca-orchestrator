@@ -75,7 +75,7 @@ claude plugin install orca-orchestrator@orca-orchestrator-marketplace
 claude plugin update orca-orchestrator@orca-orchestrator-marketplace   # later updates
 ```
 
-**Enabled is not installed.** A repository's `.claude/settings.json` may list `orca-orchestrator@orca-orchestrator-marketplace` under `enabledPlugins`, and the marketplace may be registered, yet the plugin can still be missing. Nothing then reports the gap: the `orca-fleet`/`orca-flow` skills and `orca_guard` simply do not exist. Verify the actual install:
+**Enabled is not installed.** A repository's `.claude/settings.json` may list `orca-orchestrator@orca-orchestrator-marketplace` under `enabledPlugins`, and the marketplace may be registered, yet the plugin can still be missing. Nothing then reports the gap: the `orca-fleet` skill and `orca_guard` simply do not exist. If `orca-flow` is still discoverable, it is a legacy copy; use `orca-fleet` for both one issue and a wave. Verify the actual install:
 
 ```bash
 claude plugin list | grep orca-orchestrator      # must show the plugin, scope and "enabled"

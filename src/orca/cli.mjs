@@ -154,7 +154,7 @@ export function parseArgs(argv) {
   return { command, issue, owner: flags.owner, runId: flags.run, agent: flags.agent ?? "claude", ...(command === "verify-head" ? { pr: Number(flags.pr) } : {}) };
 }
 
-const run = boundedExec;
+const run = (command, args, cwd, options) => boundedExec(command === "orca" ? process.env.ORCA_CLI_COMMAND || command : command, args, cwd, options);
 
 /**
  * @param {string[]} argv
@@ -243,7 +243,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     try {
       const receipt = command === "preflight" ? preflightIssue({ repoRoot, stateDir, issue: parsed.issue, db, exec, now: now() })
         : command === "review-authorize" ? reviewAuthorize({ db, ...parsed, now: now() })
-        : guardedMerge({ repoRoot, stateDir, db, ...parsed, exec, now: now() });
+        : guardedMerge({ repoRoot, stateDir, db, ...parsed, exec, now });
       // Evidence for humans only: mirror a confirmed merge into the Orca board; never affects the verdict.
       const stillHolds = () => { const r = getRun(db, parsed.issue); return Boolean(r && r.owner === parsed.owner && r.run_id === parsed.runId && r.lease_expires_at !== null && r.lease_expires_at > now()); };
       const workspaceMark = command === "merge" && receipt.ok ? markWorkspace({ repoRoot, issue: parsed.issue, status: STATUS.completed, exec, stillHolds }) : undefined;
@@ -405,7 +405,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       };
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease });
       // Durable proof for the guarded merge; a storage failure never changes the verification result.
-      if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, owner, runId, now: now() }); } catch { /* evidence only */ } }
+      if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, base: receipt.base, owner, runId, now: now() }); } catch { /* evidence only */ } }
       // Evidence for humans only: show review stage and the linked PR on the Orca board; never affects the verdict.
       const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec, stillHolds: ownsLease }) : undefined;
       return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };

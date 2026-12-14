@@ -27,7 +27,7 @@ export const MAX_TTL_MS = 60 * 60_000;
 const TERMINAL = ["COMPLETE", "PARKED", "FAILED", "NEEDS_DECISION"];
 
 /** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+const defaultExec = (command, args, cwd) => spawnSync(process.env.ORCA_CLI_COMMAND || command, args, { cwd, encoding: "utf8", timeout: 8_000 });
 
 /**
  * Traces representative stalled runs from local evidence for diagnosis.
@@ -35,25 +35,25 @@ const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, enco
  * @param {import("node:sqlite").DatabaseSync} db
  * @param {number} now
  */
-function diagnoseStalls(db, now) {
+function diagnoseStalls(db, now, maxCustodyMs) {
   const report = {
     totalStalled: 0,
     byReason: {},
     details: [],
   };
-  // Find runs that are CLAIMED or STARTED but have potential stall causes:
-  const rows = db.prepare(`SELECT issue, owner, run_id, state, native_dispatch_id, lease_expires_at, native_bound_at, stop_reason 
+  // Local evidence only: an active binding or an old lease alone does not prove
+  // a stalled coordinator. Count recorded blockers and exceeded custody ceilings.
+  const rows = db.prepare(`SELECT issue, owner, state, native_dispatch_id, native_bound_at, stop_reason
                            FROM runs WHERE lease_expires_at > ? AND state IN ('CLAIMED', 'STARTED') AND native_dispatch_id IS NOT NULL`).all(now);
   for (const r of rows) {
-    const ageMs = r.lease_expires_at - (r.lease_bound_at ?? 0);
-    const hours = r.lease_bound_at ? Math.round(ageMs / 3_600_000) : null;
-    let reason = "unknown";
-    if (hours !== null && hours > 8) reason = "custody_ceiling_exceeded";
-    if (r.stop_reason) reason = r.stop_reason.toLowerCase().replace(/\s+/g, "_");
+    const ageMs = Number.isSafeInteger(r.native_bound_at) && now >= r.native_bound_at ? now - r.native_bound_at : null;
+    const exceeded = ageMs !== null && ageMs > maxCustodyMs && !r.native_dispatch_id.startsWith("pending:");
+    const reason = r.stop_reason ? r.stop_reason.toLowerCase().replace(/\s+/g, "_") : exceeded ? "custody_ceiling_exceeded" : null;
+    if (!reason) continue;
     report.byReason[reason] = (report.byReason[reason] ?? 0) + 1;
-    report.details.push({ issue: r.issue, owner: r.owner, state: r.state, dispatchId: r.native_dispatch_id, ageHours: hours, stopReason: r.stop_reason });
+    report.details.push({ issue: r.issue, owner: r.owner, state: r.state, dispatchId: r.native_dispatch_id, ageHours: ageMs === null ? null : Math.round(ageMs / 3_600_000), stopReason: r.stop_reason });
   }
-  report.totalStalled = rows.length;
+  report.totalStalled = report.details.length;
   return report;
 }
 
@@ -79,7 +79,7 @@ export function supervise({ repoRoot, issue, owner, runId, db, stateDir, exec = 
   if (run.native_bound_at !== null && at - run.native_bound_at > maxCustodyMs) {
     return stop("CUSTODY_CEILING", `bound for more than ${Math.round(maxCustodyMs / 60_000)} minutes; a person must re-authorize continued custody`);
   }
-  const listed = exec("orca", ["orchestration", "worker-list", "--include-remote", "--json"], repoRoot);
+  const listed = exec("orca", ["orchestration", "worker-list", "--environment", "local", "--run", run.native_run_id, "--include-remote", "--json"], repoRoot);
   if (listed.status !== 0) return stop("ORCA_UNREADABLE", (listed.stderr || listed.stdout || "").trim().slice(0, 300));
   let rows;
   try {
@@ -122,6 +122,6 @@ export function supervise({ repoRoot, issue, owner, runId, db, stateDir, exec = 
     return stop(code, detail);
   }
   const renewedAt = renewed.run.heartbeat_at;
-  const stallDiagnosis = diagnose ? diagnoseStalls(db, renewedAt) : null;
-  return { ok: true, renewed: true, issue, code: "RENEWED", dispatchId: run.native_dispatch_id, leaseExpiresAt: renewed.run.lease_expires_at, custodySinceMs: run.native_bound_at === null ? null : renewedAt - run.native_bound_at, pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>", stallDiagnosis };
+  const stallDiagnosis = diagnose ? diagnoseStalls(db, renewedAt, maxCustodyMs) : null;
+  return { ok: true, renewed: true, issue, code: "RENEWED", dispatchId: run.native_dispatch_id, leaseExpiresAt: renewed.run.lease_expires_at, custodySinceMs: run.native_bound_at === null ? null : renewedAt - run.native_bound_at, pendingCheck: `orca next-action --issue ${issue}; orca resume-report --issue ${issue}`, stallDiagnosis };
 }

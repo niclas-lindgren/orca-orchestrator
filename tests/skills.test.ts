@@ -33,10 +33,10 @@ describe("native Orca boundary", () => {
 
   it("requires the Pi worker harness independently of the model choice", () => {
     expect(fleet).toContain("## Worker harness");
-    expect(fleet).toMatch(/Every worker launch and retry uses the Pi harness/);
+    expect(fleet).toMatch(/Use Pi by default: pass `--agent pi` explicitly/);
     expect(fleet).toMatch(/Pi is unavailable.*stop and report/);
     expect(fleet).toMatch(/Quota or provider failures.*do not authorize a harness switch/);
-    expect(fleet).toMatch(/--model.*exact ID from/);
+    expect(fleet).toMatch(/--model.*exact native catalog ID/);
     expect(fleet).toContain("(#worker-harness)");
     for (const text of [fleet]) {
       expect(text).toContain("--agent pi");
@@ -70,7 +70,8 @@ describe("native Orca boundary", () => {
     expect(start).toBeGreaterThan(pending);
     expect(final).toBeGreaterThan(start);
     expect(migration).toContain('--retry-of "$OLD_DISPATCH"');
-    expect(migration).toContain('--worktree "$WORKTREE_SELECTOR"');
+    expect(migration).toContain('--worktree "$LAUNCH_SELECTOR"');
+    expect(migration).toContain("--environment local");
     expect(migration).toContain("--agent pi");
     expect(migration).toMatch(/same.*--retry-request/);
     expect(migration).toMatch(/Confirm.*Pi.*receipt/);
@@ -106,8 +107,8 @@ describe("hard rules for weaker coordinator models", () => {
       for (const rule of [
         "Never use `orca agent launch`", "run `GUARD orca launch-check --issue ISSUE`", "`BLOCK` means stop and report",
         "One issue is one worktree, one Task and one live worker", "Two issues never share a worktree",
-        "A failed or timed-out start is **not** a dead agent", "Never guess flags", "Choose models only from the available list",
-        "A vendor name is not a model", "orca_worker_model({ action: \"available\" })", "At most two launch attempts",
+        "A failed or timed-out start is **not** a dead agent", "Never guess flags", "Use the native target-workspace `agent models` catalog",
+        "A vendor name is not a model", "At most two launch attempts",
       ]) expect(text).toContain(rule);
     }
   });
@@ -116,7 +117,7 @@ describe("hard rules for weaker coordinator models", () => {
     for (const rule of [
       "`orca agent launch`", "worker-start --prompt", "worker-start --from", "worker-start --terminal",
       "Never create a second Task", "healthy agent idle at its prompt", "`agent-interactive-prompt`",
-      "Only `liveness: exited` proves exit", "run that command's `--help` **once**", "`model_not_in_accessible_catalog`",
+      "report without sending or retrying", "run that command's `--help` **once**", "`model_not_in_accessible_catalog`",
       "A model that a provider rejects is not a rate limit", "At most **two** launch attempts", "Stopping and reporting is always allowed",
     ]) expect(rules).toContain(rule);
     expect(rules).not.toMatch(/hockey|campsty|camping|region-viken|RVV/i);
@@ -484,7 +485,7 @@ describe("agent package distribution", () => {
       expect(text).not.toContain('"$ORCA" runtime status');
     }
     // run-show takes --id, not --run.
-    expect(fleet).toContain('orchestration run-show --id "$NATIVE_RUN"');
+    expect(fleet).toContain('orchestration run-show --environment local --id "$NATIVE_RUN"');
     expect(fleet).not.toContain("run-show --run");
     // Creation flags are rejected for an existing worktree, so the fleet start passes none.
     const start = fleet.slice(fleet.indexOf("--task \"$TASK_ID\""));
@@ -497,11 +498,13 @@ describe("agent package distribution", () => {
 
 describe("operator fix requests route to the worker", () => {
   const flow = fleet;
-  it("tells the coordinator to brief the existing worker, including an unverifiable one, and never edit itself", () => {
+  it("routes repairs to proven live workers and stops on unverifiable liveness", () => {
     expect(fleet).toContain("## When the operator asks you to fix an issue or PR that already has a worker");
     expect(fleet).toMatch(/route the fix to the worker/);
     expect(fleet).toMatch(/\*\*every\*\* dispatch on that Task and worktree/);
-    expect(fleet).toMatch(/including `liveness: unverifiable`/);
+    expect(fleet).toMatch(/native `worker-show` proves is `liveness: live` and idle/);
+    expect(fleet).toContain("on `unverifiable`, inspect and report without sending or relaunching");
+    expect(fleet).toContain("cannot wake the coordinator or detect a browser reply");
     expect(fleet).toMatch(/Do not edit, start a duplicate or bypass `launch-check`/);
   });
 });

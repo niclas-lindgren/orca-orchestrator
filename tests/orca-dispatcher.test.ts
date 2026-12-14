@@ -33,6 +33,8 @@ function world(opts: { issues?: Issue[]; closed?: number[]; prs?: number[]; verd
     workerStarts: [] as Array<{ args: string[]; retryOf: string | null; task: string | null }>,
   };
   const out = (value: unknown, status = 0) => ({ status, stdout: JSON.stringify(value), stderr: "" });
+  const address = (path: string) => ({ environment: "local", worktree: `identity:wt2:local:${path}` });
+  let shownPath: string | undefined;
   const exec = (command: string, args: string[]) => {
     const flag = (name: string) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined) as string;
     if (command === "git" && args.join(" ") === "worktree list --porcelain") {
@@ -79,13 +81,18 @@ function world(opts: { issues?: Issue[]; closed?: number[]; prs?: number[]; verd
       if (args[0] === "status") return out({ ok: true, result: { runtime: { reachable: true } } });
       if (args[0] === "worktree" && args[1] === "show") {
         const path = flag("worktree").slice("path:".length);
-        return out({ ok: true, result: { worktree: { id: `ep::${path}`, path } } });
+        shownPath = path;
+        return out({ ok: true, result: { worktree: { path, hostId: "local", address: address(path) } } });
+      }
+      if (args[0] === "worktree" && args[1] === "ps" && shownPath) {
+        const issue = [...state.worktreePaths].find(([, path]) => path === shownPath)?.[0] ?? Number(shownPath.split("issue-").at(-1));
+        return out({ ok: true, result: { truncated: false, hostScope: { hostIds: ["local"] }, worktrees: [{ path: shownPath, branch: `refs/heads/agent/issue-${issue}`, hostId: "local", address: address(shownPath), agents: [], liveTerminalCount: 0, unverifiableTerminalCount: 0, terminalVerdict: "none" }] } });
       }
       if (args[1] === "worker-list") return state.orcaListDown ? out({}, 1) : out({ ok: true, result: { workers: state.workers } });
       if (args[1] === "run-create") return out({ ok: true });
       if (args[1] === "worker-start") {
         if (state.startOutcome === "fail") return out({ ok: false }, 1);
-        const worktreeId = args[args.indexOf("--worktree") + 1].slice("id:".length);
+        const worktreeId = `ep::${shownPath}`;
         state.workerStarts.push({ args, retryOf: flag("retry-of") ?? null, task: flag("task") ?? null });
         state.workers.push({ dispatchId: `ctx_${state.workerStarts.length}`, taskId: "task_new", state: "ready", liveness: "live", workspace: worktreeId });
         return out({ ok: true, result: { state: "ready", dispatchId: `ctx_${state.workerStarts.length}`, taskId: "task_new" } });
@@ -240,7 +247,7 @@ describe("dispatcher tick", () => {
       w.state.worktreePaths.set(5, path);
       w.state.workers[0].workspace = `ep::${path}`;
       expect((await run(w)).outcome).toBe("AUTO_RESUMED");
-      expect(w.state.workerStarts[0].args).toEqual(expect.arrayContaining(["--worktree", `id:ep::${path}`]));
+      expect(w.state.workerStarts[0].args).toEqual(expect.arrayContaining(["--worktree", `identity:wt2:local:${path}`]));
       expect(w.state.calls).not.toContain("orca orchestration run-create");
     });
 

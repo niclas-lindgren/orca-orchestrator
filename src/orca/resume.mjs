@@ -12,7 +12,7 @@ import { isWorktreeRows, nativeWorkspaceView } from "./native-fleet.mjs";
 import { boundedExec, NATIVE_CALL_TIMEOUT_MS, timedOut } from "./workspace-mark.mjs";
 
 /** @type {(command: string, args: string[], cwd: string, options?: { timeoutMs?: number }) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = boundedExec;
+const defaultExec = (command, args, cwd, options) => boundedExec(command === "orca" ? process.env.ORCA_CLI_COMMAND || "orca" : command, args, cwd, options);
 
 const MAX_LIST = 10;
 
@@ -87,7 +87,7 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
   if (!prList.ok) errors.push(`gh pr list: ${prList.error}`);
   const prs = prList.ok ? prList.value : [];
 
-  const listed = json(exec, "orca", ["orchestration", "worker-list", "--include-remote", "--json"], repoRoot);
+  const listed = json(exec, "orca", ["orchestration", "worker-list", "--environment", "local", "--include-remote", "--json"], repoRoot);
   if (!listed.ok) errors.push(`orca worker-list: ${listed.error}`);
   const all = listed.ok ? (listed.value.result?.workers ?? listed.value.workers ?? []) : [];
   const workers = all
@@ -100,7 +100,7 @@ export function resumeReport({ repoRoot, issue, db, stateDir, exec = defaultExec
   let nativeWorkspace = null;
   let nativeWorkspaceError = null;
   if (worktree) {
-    const raw = exec("orca", ["worktree", "ps", "--json", "--limit", "100"], repoRoot, { timeoutMs: NATIVE_CALL_TIMEOUT_MS });
+    const raw = exec("orca", ["worktree", "ps", "--environment", "local", "--json", "--limit", "100"], repoRoot, { timeoutMs: NATIVE_CALL_TIMEOUT_MS });
     if (timedOut(raw)) nativeWorkspaceError = `orca worktree ps did not answer within ${NATIVE_CALL_TIMEOUT_MS} ms`;
     else if (raw.status !== 0) nativeWorkspaceError = String(raw.stderr || raw.stdout || "orca worktree ps failed").trim().slice(0, 200);
     else {
@@ -173,11 +173,11 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
     : ["GUARD auto claim --issue <n> --owner OWNER --run RUN_ID --ttl-min 30"];
   const live = workers.filter((w) => w.class === "live");
   const unverifiable = workers.filter((w) => w.class === "unverifiable");
-  if (live.length) {
-    return { code: "ATTACH_LIVE_WORKER", reason: "a worker is still running in this worktree; do not start another", next: () => [...adopt, `${NATIVE} worker-show --dispatch ${live[0].dispatchId} --json`, `${NATIVE} send --to dispatch:${live[0].dispatchId} --subject resume --body "<new coordinator, current state>"`, ...native(live[0])] };
+  if (unverifiable.length || live.length > 1) {
+    return { code: "WORKER_UNVERIFIABLE", reason: "Native worker liveness or custody is ambiguous; inspect and report without sending, retrying or taking over the worktree", next: () => [...unverifiable, ...live].flatMap((w) => [`${NATIVE} worker-show --environment local --dispatch ${w.dispatchId} --json`, `${NATIVE} worker-read --environment local --dispatch ${w.dispatchId}  # context only, not liveness proof`]) };
   }
-  if (unverifiable.length) {
-    return { code: "WORKER_UNVERIFIABLE", reason: "Orca cannot prove the worker exited; do not start, stop or abandon on silence", next: () => unverifiable.flatMap((w) => [`${NATIVE} worker-show --dispatch ${w.dispatchId} --json`, `${NATIVE} worker-read --dispatch ${w.dispatchId}  # is an agent still there, and is it idle?`, `${NATIVE} send --to dispatch:${w.dispatchId} --subject "Continue issue" --body "<the repair brief and current state>"  # ONLY if it is live and idle; this is how a requested fix reaches the worker, never a coordinator edit`]) };
+  if (live.length) {
+    return { code: "ATTACH_LIVE_WORKER", reason: "a worker is still running in this worktree; do not start another", next: () => [...adopt, `${NATIVE} worker-show --environment local --dispatch ${live[0].dispatchId} --json`, `${NATIVE} send --environment local --to dispatch:${live[0].dispatchId} --subject resume --body "<new coordinator, current state>"  # only with freshly verified live and idle custody`, ...native(live[0])] };
   }
   if (worktree) {
     const sel = worktree.id ? `id:${worktree.id}` : `path:${worktree.path}`;
@@ -192,7 +192,7 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
       return {
         code: "RESTART_WORKER_ON_SAME_TASK",
         reason: "the bound worker provably exited; retry on the same Task in the existing worktree",
-        next: () => [...adopt, `GUARD auto unbind-native --issue <n> --owner NEW_OWNER --run NEW_RUN --dispatch ${binding.dispatchId}`, `GUARD auto bind-native ... --task ${binding.taskId} --dispatch pending:<REQ> --worktree ${sel}`, `${NATIVE} worker-start --task ${binding.taskId} --retry-of ${binding.dispatchId} --worktree ${sel} --agent <agent> --retry-request <REQ>  # Task spec is retained; send specPreface as a continuation handoff to the confirmed dispatch`, ...native(bound)],
+        next: () => [...adopt, `GUARD auto unbind-native --issue <n> --owner NEW_OWNER --run NEW_RUN --dispatch ${binding.dispatchId}`, `GUARD auto bind-native ... --task ${binding.taskId} --dispatch pending:<REQ> --worktree ${sel}`, `GUARD orca launch-check --issue <n> --worktree ${sel}`, `${NATIVE} worker-start --environment local --task ${binding.taskId} --retry-of ${binding.dispatchId} --worktree <LAUNCH_CHECK_SELECTOR> --agent <agent> --retry-request <REQ>  # Task spec is retained; send specPreface as a continuation handoff to the confirmed dispatch`, ...native(bound)],
       };
     }
     if (binding) {
@@ -200,8 +200,8 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
     }
     return {
       code: "LAUNCH_WORKER_IN_EXISTING_WORKTREE",
-      reason: "the worktree exists with no worker; launch an agent in it rather than editing from the coordinator",
-      next: () => [...adopt, `${NATIVE} worker-start --spec "<buildTaskSpec + specPreface>" --worktree ${sel} --agent <agent>`],
+      reason: "the worktree exists without a known dispatch; reconcile native Tasks and occupancy before any guarded launch",
+      next: () => [...adopt, `# Reconcile the existing Run and Task for ${sel}. Follow the fleet provisional binding and launch-check procedure on the exact workspace; use specPreface for continuation.`],
     };
   }
   if (branchExists) {
@@ -210,7 +210,7 @@ function recommend({ run, leaseLive, binding, bound, worktree, branch, branchExi
       reason: "the branch exists but no worktree is registered for it; `--branch` alone makes a NEW branch from the default base and leaves this branch's commits behind (verified on Orca 1.4), so pass --base-branch with the same name and check the receipt's branch and head",
       next: () => [
         ...adopt,
-        `ORCA worktree create --name issue-<n> --branch ${branch} --base-branch ${branch} --issue <n> --parent-worktree current --setup inherit --json`,
+        `ORCA worktree create --environment local --name issue-<n> --branch ${branch} --base-branch ${branch} --issue <n> --parent-worktree current --setup inherit --json`,
         `# then confirm result.worktree.branch is refs/heads/${branch} and its head is the branch's last commit; stop if the name is suffixed such as ${branch}-2`,
         "# Worktree creation and dependency setup do not resume an agent. Continue with skills/orca-fleet/references/resuming-workers.md: inspect native Run/Task/dispatch liveness, attach or launch in this exact worktree, and confirm readiness plus the final guard binding. Do not implement from the coordinator; report a blocker if launch cannot be confirmed.",
       ],

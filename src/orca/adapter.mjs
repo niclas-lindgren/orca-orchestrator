@@ -10,8 +10,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { requireSetting, activeConfig } from "../config.mjs";
 import { AUTO_COMMAND } from "../paths.mjs";
-import { branchFor, worktreePathFor } from "../auto/worktrees.mjs";
+import { branchFor, worktreeKey, worktreePathFor } from "../auto/worktrees.mjs";
 import { resumePreface } from "./resume.mjs";
+import { workspaceOccupancy } from "./workspace-occupancy.mjs";
 
 // Ship one canonical protocol in both skill delivery and self-contained native Task specs.
 const WORKER_CONTINUATION = readFileSync(new URL("../../skills/orca-fleet/references/worker-continuation.md", import.meta.url), "utf8").trim();
@@ -51,16 +52,16 @@ export function buildDispatchPlan({ issue, title, owner, runId, repoRoot, stateD
     commands: {
       leaseStatus: [...auto, "status", "--issue", String(issue)],
       authCheck: [...auto, "auth-check", "--issue", String(issue), "--phase", "plan", "--owner", owner, "--run", runId],
-      status: [orca, "status", "--json"],
-      worktreeShow: [orca, "worktree", "show", "--worktree", `path:${worktree}`, "--json"],
+      status: [orca, "status", "--environment", "local", "--json"],
+      worktreeShow: [orca, "worktree", "show", "--worktree", `path:${worktree}`, "--environment", "local", "--json"],
       // --task selects the existing Task's owning Run in native Orca. A retry
       // must not create a new Run and detach the coordinator from that lineage.
-      runCreate: retryOf ? null : [orca, "orchestration", "run-create", "--objective", `Deliver issue #${issue}: ${title}`, "--json"],
+      runCreate: retryOf ? null : [orca, "orchestration", "run-create", "--objective", `Deliver issue #${issue}: ${title}`, "--environment", "local", "--json"],
       // A retry reuses the dead dispatch's Task; a fresh dispatch lets Orca create one.
       workerStart: [
         orca, "orchestration", "worker-start",
         ...(retryOf ? ["--task", retryOf.taskId, "--retry-of", retryOf.dispatchId] : ["--spec", spec]),
-        "--worktree", `path:${worktree}`, "--agent", agent, "--json",
+        "--worktree", `path:${worktree}`, "--agent", agent, "--environment", "local", "--json",
       ],
     },
   };
@@ -101,7 +102,7 @@ export function assertAuthorityPermits(authResult) {
  */
 
 /** @type {Exec} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+const defaultExec = (command, args, cwd, options) => spawnSync(command === "orca" ? process.env.ORCA_CLI_COMMAND || command : command, args, { cwd, encoding: "utf8", ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}) });
 
 const sleepArray = new Int32Array(new SharedArrayBuffer(4));
 const defaultSleep = (ms) => Atomics.wait(sleepArray, 0, 0, ms);
@@ -160,7 +161,8 @@ function isConfirmedReceipt(parsed, { state } = {}) {
 
 function resolvedWorktreeSelector(parsed, expectedPath) {
   const worktree = parsed.ok && parsed.value?.ok === true ? parsed.value.result?.worktree : null;
-  return typeof worktree?.id === "string" && worktree.path === expectedPath ? `id:${worktree.id}` : null;
+  const address = worktree?.address;
+  return worktree?.path === expectedPath && worktree.hostId === "local" && address?.environment === "local" && typeof address.worktree === "string" && address.worktree.startsWith("identity:") ? address.worktree : null;
 }
 
 function commandWithWorktreeSelector(command, selector) {
@@ -234,6 +236,13 @@ export function dispatch(
     }
   }
 
+  const occupancy = workspaceOccupancy({ path: worktreeKey(plan.worktree), branch: plan.branch, repoRoot: cwd, orca: plan.commands.workerStart[0], exec });
+  if (!occupancy.ok || occupancy.selector !== worktreeSelector) {
+    const code = occupancy.ok ? "WORKTREE_IDENTITY_CHANGED" : occupancy.code;
+    writeRecord(plan, "not-started", { reason: code });
+    return { ...occupancy, ok: false, code, steps };
+  }
+
   // Re-read the lease immediately before the worker starts, so a lease lost during
   // the calls above stops the dispatch. A narrow race remains; the runbook records it.
   if (!heldNow()) {
@@ -241,7 +250,7 @@ export function dispatch(
     return { ok: false, code: "LEASE_LOST_BEFORE_START", steps };
   }
 
-  const start = call("workerStart", commandWithWorktreeSelector(plan.commands.workerStart, worktreeSelector), cwd);
+  const start = call("workerStart", commandWithWorktreeSelector(plan.commands.workerStart, occupancy.selector), cwd);
   if (start.result.status !== 0 || !isConfirmedReceipt(start.parsed, { state: "ready" })) {
     const body = start.parsed.ok ? start.parsed.value : {};
     const failedStage = body.failedStage ?? body.result?.failedStage ?? null;
@@ -252,7 +261,7 @@ export function dispatch(
         failedStep: "workerStart",
         failureCode,
         orchestrationRequestId: detail.orchestrationRequestId ?? null,
-        selector: detail.selector ?? worktreeSelector,
+        selector: detail.selector ?? occupancy.selector,
       });
       return { ok: false, code: "WORKTREE_SELECTOR_NOT_FOUND", steps };
     }

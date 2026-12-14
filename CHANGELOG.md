@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.5 - 2026-12-14
+
+- Pin guarded starts to the local Orca runtime and exact native workspace identity. Use native workspace inventory to refuse open agents without dispatches, live/unverifiable terminals, incomplete inventory, and the wrong issue branch. Refuse to send or retry when dispatch liveness is unverifiable; use native request reconciliation after a lost launch acknowledgement and the native launch-time model catalog.
+- Make fleet and delegated browser-review waits name the next actor. Lease timers neither observe a review reply nor wake a coordinator. Stall diagnostics now count recorded blockers or exceeded custody ceilings, not every active binding, and measure custody age from its native binding.
+- Require the opt-in typed merge to observe the same PR base recorded by `verify-head`, and recheck custody before requesting merge. Base-less receipts require fresh verification. GitHub atomically matches the head, not the base; the default fleet review path and independent review requirement are unchanged.
+- Refresh the native-first audit against Orca 1.4.302 and update references to the retired `orca-flow` skill.
+
 ## 0.6.4 - 2026-12-11
 
 - Add coordinator stall diagnosis and wake/yield continuation guidance (#40). `orca supervise` now reports `pendingCheck: "orca next-action --issue <n>; orca resume-report --issue <n>"` on successful renewal, directing the coordinator to inspect native state for pending actions before yielding. This prevents stalls where the coordinator needs prompting to resume authorized work after a review completes or a worker finishes. The `diagnose` flag enables `stallDiagnosis` output (sample counts by reason, detailed stalled run metadata). Added regression tests and updated fleet skill guidance to clarify that `supervise` is a lease renewal, not a delivery progression trigger.

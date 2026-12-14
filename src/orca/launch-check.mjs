@@ -5,14 +5,17 @@
 // healthy agent idle at its prompt, and a coordinator that retries blindly (new Task, guessed flags,
 // raw `agent launch`) piles several agents into one worktree where they overwrite each other.
 import { spawnSync } from "node:child_process";
-import { resolveIssueWorktree, worktreeKey } from "../auto/worktrees.mjs";
+import { branchFor, resolveIssueWorktree, worktreeKey } from "../auto/worktrees.mjs";
 import { nativeNext, workspaceOf } from "./workers.mjs";
+import { workspaceOccupancy } from "./workspace-occupancy.mjs";
+import { NATIVE_CALL_TIMEOUT_MS } from "./workspace-mark.mjs";
 
 /** @type {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} */
-const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
+const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8", timeout: NATIVE_CALL_TIMEOUT_MS });
 
 const MAX_PAGES = 10;
 const NATIVE = "ORCA orchestration";
+const LOCAL = "--environment local";
 
 // worker-list scopes itself to the Run bound to the calling terminal, so a predecessor in another Run
 // would be invisible. Dropping the terminal binding makes Orca report every Run; the receipt says which
@@ -24,7 +27,7 @@ function listAllWorkers(exec, repoRoot) {
   const workers = [];
   let cursor = null;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const args = ["orchestration", "worker-list", "--include-remote", "--limit", "100", ...(cursor ? ["--cursor", cursor] : []), "--json"];
+    const args = ["orchestration", "worker-list", "--environment", "local", "--include-remote", "--limit", "100", ...(cursor ? ["--cursor", cursor] : []), "--json"];
     const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args], repoRoot);
     let parsed;
     try {
@@ -48,7 +51,7 @@ function listAllWorkers(exec, repoRoot) {
 // the check stays conservative and keeps counting the Task as unfinished.
 function completedTaskIds(exec, repoRoot) {
   const run = (args) => {
-    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args], repoRoot);
+    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args, "--environment", "local"], repoRoot);
     try {
       const parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
       return parsed?.ok ? parsed.result : null;
@@ -74,6 +77,7 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
   const block = (code, reason, extra = {}) => ({ ok: false, verdict: "BLOCK", code, issue, reason, rule: "Do not start a worker. Report this to the user. Do not try another launch route.", ...extra });
 
   let path = worktreeKey(worktree);
+  if (worktree && !path?.startsWith("/")) return block("WORKTREE_SELECTOR_UNPROVEN", "use the exact local worktree id containing its absolute path, or path:<absolute path>");
   if (!path) {
     const found = resolveIssueWorktree(repoRoot, issue, exec);
     if (!found.ok) return block(found.code, `no registered worktree for agent/issue-${issue}; create it with native \`orca worktree create\` first`);
@@ -103,9 +107,8 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
       worktree: path,
       workers: running,
       next: [
-        `${NATIVE} worker-show --dispatch ${running[0].dispatchId} --json`,
-        `${NATIVE} worker-read --dispatch ${running[0].dispatchId}`,
-        `${NATIVE} send --to dispatch:${running[0].dispatchId} --subject "Continue issue #${issue}" --body "<the task and the current state>"  # only if it is live and idle`,
+        `${NATIVE} worker-show ${LOCAL} --dispatch ${running[0].dispatchId} --json`,
+        `${NATIVE} worker-read ${LOCAL} --dispatch ${running[0].dispatchId}`,
         ...(running[0].next ? [`# Orca's own next step: ${running[0].next}`] : []),
       ],
     });
@@ -124,24 +127,29 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
     return block("TASK_COMPLETED", "every Task here already succeeded; do not retry one as a failed start. Review its handoff, or use a native follow-up (`send`) for justified repairs.", { worktree: path, tasks: taskIds, workers: here });
   }
 
-  // 5. Proven-dead predecessor: the only permitted launch is a retry of the same Task.
+  // 5. A settled dispatch does not prove the checkout is empty. Check for any
+  // standalone agent or potentially live terminal before either start path.
+  const occupancy = workspaceOccupancy({ path, branch: branchFor(issue), repoRoot, exec });
+  if (!occupancy.ok) return block(occupancy.code, occupancy.reason, { worktree: path, counts: occupancy.counts });
+  const selector = occupancy.selector;
+
+  // 6. Proven-dead predecessor: the only permitted launch is a retry of the same Task.
   if (open.length === 1) {
     const last = here.find((worker) => worker.taskId === open[0]);
     return {
       ok: true, verdict: "ALLOW", code: "RETRY_SAME_TASK", issue, worktree: path, taskId: open[0], retryOf: last.dispatchId,
-      rule: "Use exactly this command shape. Do not use --spec, --prompt, --from, --terminal, --model or `orca agent launch`.",
-      next: [`${NATIVE} worker-start --task ${open[0]} --retry-of ${last.dispatchId} --worktree id:<WORKTREE_ID> --agent pi --retry-request <NEW_UNIQUE_ID> --json`],
+      selector,
+      rule: "Use this command shape with the approved agent. Do not use --spec, --prompt, --from, --terminal or `orca agent launch`.",
+      next: [`${NATIVE} worker-start ${LOCAL} --task ${open[0]} --retry-of ${last.dispatchId} --worktree ${selector} --agent <APPROVED_AGENT> --retry-request <NEW_UNIQUE_ID> --json`],
       workers: here,
     };
   }
 
   return {
     ok: true, verdict: "ALLOW", code: "LAUNCH_FIRST_WORKER", issue, worktree: path,
-    rule: "No worker has ever run in this worktree. Start exactly one worker on the issue's one Task. Never create a second Task.",
-    next: [
-      `${NATIVE} worker-start --task <TASK_ID> --worktree id:<WORKTREE_ID> --agent pi --retry-request <START_REQUEST> --json  # fleet: the Task you created with task-create`,
-      `${NATIVE} worker-start --spec "<self-contained spec>" --worktree id:<WORKTREE_ID> --agent pi --json  # single-issue flow only, when no Task exists yet`,
-    ],
+    selector,
+    rule: "No supervised worker or workspace occupant was observed. Start exactly one worker on the issue's one Task. Never create a second Task.",
+    next: [`${NATIVE} worker-start ${LOCAL} --task <TASK_ID> --worktree ${selector} --agent <APPROVED_AGENT> --retry-request <START_REQUEST> --json`],
     workers: [],
   };
 }

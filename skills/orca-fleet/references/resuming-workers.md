@@ -13,12 +13,12 @@ Read [worker continuation](worker-continuation.md) for conditional TASK.md check
 
 ## Attach or launch in the exact worktree
 
-Follow the [hard rules](hard-rules.md). Run `GUARD orca launch-check --issue ISSUE` before **every** start or retry and obey its verdict; it already refuses a live or unverifiable agent, a second Task and a worktree shared with another issue.
+Follow the [hard rules](hard-rules.md). Run `GUARD orca launch-check --issue ISSUE` before **every** start or retry and obey its verdict. Use the returned native workspace `selector` and `--environment local` for an allowed start; keep the binding to the exact worktree path/ID.
 
 Inspect native `worker-list --run NATIVE_RUN --include-remote` (including later pages when present), `worker-show` and the owning Task. Confirm the worker belongs to the intended Task and worktree. If there was no native Run/Task, create them only once, as part of guarded launch, with a self-contained continuation spec carrying `specPreface`. Use the fleet skill's provisional/final binding sequence for every new dispatch.
 
 - **Live worker:** attach to its existing Run and brief the exact dispatch through `send`. Do not start another agent. For a harness change, use [harness migration](harness-migration.md), not an in-place switch.
-- **Stopped/failed worker with proven exit:** keep the same owning Run and unfinished Task. Unbind only the exact old dispatch, bind `pending:START_REQUEST` under the live lease, then `worker-start --task TASK --run NATIVE_RUN --retry-of OLD_DISPATCH --worktree WORKTREE_SELECTOR --agent "$WORKER_AGENT" --retry-request START_REQUEST --json`. Placement is not inherited. Respect the native breaker and resource-recovery receipts.
+- **Stopped/failed worker with proven exit:** keep the same owning Run and unfinished Task. Unbind only the exact old dispatch, bind `pending:START_REQUEST` under the live lease, then `worker-start --environment local --task TASK --run NATIVE_RUN --retry-of OLD_DISPATCH --worktree LAUNCH_SELECTOR --agent "$WORKER_AGENT" --retry-request START_REQUEST --json`. Placement is not inherited. Respect the native breaker and resource-recovery receipts.
 - **Successfully completed Task:** leave it completed. If only review/merge remains, do that without launching implementation. If repairs or reconciliation are needed, use the native follow-up mechanism in the same Run; never retry a successful dispatch as a failed start. Follow harness migration for a non-Pi predecessor.
 - **No previous worker/Task:** create a continuation Task in the appropriate Run, bind `pending:START_REQUEST`, and launch it in the exact restored worktree. Include the branch, existing head/edits/PR, remaining acceptance criteria, configured gate and worker-only edit ownership in its spec. Do not use `new-child` or silently create a second checkout.
 - **Unknown or ambiguous predecessor:** stop and report; do not unbind it or start fresh.

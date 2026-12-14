@@ -28,6 +28,9 @@ const fakeExec = (fn: (command: string, args: string[]) => FakeResult) => fn as 
 const ok = (value: unknown): FakeResult => ({ status: 0, stdout: JSON.stringify(value), stderr: "" });
 const fail = (value: unknown): FakeResult => ({ status: 1, stdout: JSON.stringify(value), stderr: "" });
 const READY = { ok: true, result: { runtime: { reachable: true } } };
+const address = { environment: "local", worktree: "identity:wt2:local:verified" };
+const worktree = { hostId: "local", path: "/repo/.worktrees/issue-1059", address };
+const census = (over = {}) => ok({ ok: true, result: { truncated: false, hostScope: { hostIds: ["local"] }, worktrees: [{ ...worktree, branch: "refs/heads/agent/issue-1059", agents: [], liveTerminalCount: 0, unverifiableTerminalCount: 0, terminalVerdict: "none", ...over }] } });
 
 // Names the Orca or auto call a command line makes, so fakes can script each step.
 function classify(command: string, args: string[]) {
@@ -35,6 +38,7 @@ function classify(command: string, args: string[]) {
   if (command === "node" && args.includes("status")) return "lease";
   if (command === "orca" && args[0] === "status") return "status";
   if (command === "orca" && args[0] === "worktree" && args[1] === "show") return "worktreeShow";
+  if (command === "orca" && args[0] === "worktree" && args[1] === "ps") return "worktreeCensus";
   if (command === "orca" && args[1] === "run-create") return "runCreate";
   if (command === "orca" && args[1] === "worker-start") return "workerStart";
   return "other";
@@ -69,8 +73,11 @@ function world(replies: ScriptedReplies, leaseReads: Array<Array<Record<string, 
     if (name === "authCheck") return scriptedReply(name, ok({ ok: true, result: "CLEAR" }));
     if (name === "status") return scriptedReply(name, ok(READY));
     if (name === "worktreeShow") {
-      return scriptedReply(name, ok({ ok: true, result: { worktree: { id: "repo::/repo/.worktrees/issue-1059", path: "/repo/.worktrees/issue-1059" } } }));
+      const raw = scriptedReply(name, ok({ ok: true, result: { worktree } }));
+      const shown = JSON.parse(raw.stdout || "{}").result?.worktree;
+      return shown ? ok({ ok: true, result: { worktree: { ...worktree, ...shown } } }) : raw;
     }
+    if (name === "worktreeCensus") return scriptedReply(name, census());
     if (name === "runCreate") return scriptedReply(name, ok({ ok: true }));
     if (name === "workerStart") return scriptedReply(name, ok({ ok: true, result: { state: "ready", stage: "input_accepted" } }));
     return ok({});
@@ -91,6 +98,8 @@ describe("orca adapter", () => {
       "show",
       "--worktree",
       "path:/repo/.worktrees/issue-1059",
+      "--environment",
+      "local",
       "--json",
     ]);
     expect(plan.commands.workerStart).toEqual(
@@ -163,12 +172,18 @@ describe("orca adapter", () => {
   it("resolves the worktree before side effects, then starts by stable worktree id", () => {
     const { calls, commands, exec, readLeaseRuns } = world({});
     const receipt = dispatch(planFor(), { exec, readLeaseRuns, now: () => now });
-    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "runCreate", "workerStart"]);
+    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "runCreate", "worktreeCensus", "workerStart"]);
     expect(commands.find(({ name }) => name === "workerStart")?.args).toEqual(
-      expect.arrayContaining(["--worktree", "id:repo::/repo/.worktrees/issue-1059"]),
+      expect.arrayContaining(["--worktree", address.worktree, "--environment", "local"]),
     );
     expect(receipt.ok).toBe(true);
     expect(JSON.parse(readFileSync(recordPath(), "utf8"))).toMatchObject({ issue: 1059, state: "started" });
+  });
+
+  it.each([[{ agents: [{ state: "idle" }] }, "WORKSPACE_OCCUPIED"], [{ address: { ...address, worktree: "identity:wt2:local:replacement" } }, "WORKTREE_IDENTITY_CHANGED"]] as const)("does not start after the census reports %j", (over, code) => {
+    const { calls, exec, readLeaseRuns } = world({ worktreeCensus: census(over) });
+    expect(dispatch(planFor(), { exec, readLeaseRuns, now: () => now })).toMatchObject({ ok: false, code });
+    expect(calls).not.toContain("workerStart");
   });
 
   it("retries a newly-created worktree discovery miss before creating the run", () => {
@@ -187,7 +202,7 @@ describe("orca adapter", () => {
       worktreeResolveAttempts: 3,
     });
     expect(receipt.ok).toBe(true);
-    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "worktreeShow", "runCreate", "workerStart"]);
+    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "worktreeShow", "runCreate", "worktreeCensus", "workerStart"]);
     expect(sleeps).toEqual([1_000]);
   });
 
@@ -365,7 +380,7 @@ describe("orca adapter", () => {
     const { calls, exec, readLeaseRuns } = world({}, [[lease], [lease], lost]);
     const receipt = dispatch(planFor(), { exec, readLeaseRuns, now: () => now });
     expect(receipt).toMatchObject({ ok: false, code: "LEASE_LOST_BEFORE_START" });
-    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "runCreate"]);
+    expect(calls).toEqual(["authCheck", "status", "worktreeShow", "runCreate", "worktreeCensus"]);
     expect(JSON.parse(readFileSync(recordPath(), "utf8"))).toMatchObject({ state: "not-started" });
   });
 
@@ -393,7 +408,7 @@ describe("orca adapter", () => {
       result: { plan: { commands: Record<string, string[]> } };
     };
     expect(code).toBe(0);
-    expect(result.plan.commands.status).toEqual(["orca", "status", "--json"]);
+    expect(result.plan.commands.status).toEqual(["orca", "status", "--environment", "local", "--json"]);
     expect(calls).toEqual(["gh issue view 1059 --json title --jq .title"]);
   });
 });

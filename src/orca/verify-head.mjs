@@ -20,6 +20,16 @@ function git(exec, cwd, args) {
   const result = exec("git", args, cwd);
   return result.status === 0 ? (result.stdout ?? "").trim() : null;
 }
+export function readPrBase(exec, root, remote, pr) {
+  // Older gh clients don't expose baseRefOid. Resolve the real base branch in
+  // the repository named by the exact PR, not the configurable Git remote.
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(remote.url ?? "");
+  if (!match || Number(match[2]) !== pr) return null;
+  const ref = exec("gh", ["api", `repos/${match[1]}/git/ref/heads/${remote.baseRefName}`, "--jq", ".object.sha"], root);
+  const base = ref.status === 0 ? (ref.stdout ?? "").trim() : "";
+  return /^[0-9a-f]{40}$/.test(base) ? base : null;
+}
+
 function snapshot(exec, root, worktree, issue, pr) {
   const result = exec("gh", ["pr", "view", String(pr), "--json",
     "number,state,isDraft,baseRefName,headRefName,headRefOid,url"], root);
@@ -35,13 +45,8 @@ function snapshot(exec, root, worktree, issue, pr) {
   const branch = git(exec, worktree, ["branch", "--show-current"]);
   const head = git(exec, worktree, ["rev-parse", "HEAD"]);
   const status = git(exec, worktree, ["status", "--porcelain", "--untracked-files=all"]);
-  // `gh pr view --json baseRefOid` is missing in older gh releases. Read the base commit from the
-  // GitHub API for the repository named by the PR's own URL, not from the configurable `origin`.
-  const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+$/.exec(remote.url ?? "")?.[1];
-  if (!repo) return refuse("PR_UNREADABLE", "Could not determine the PR repository from its URL");
-  const ref = exec("gh", ["api", `repos/${repo}/git/ref/heads/${remote.baseRefName}`, "--jq", ".object.sha"], root);
-  const base = ref.status === 0 ? (ref.stdout ?? "").trim() : "";
-  if (!/^[0-9a-f]{40}$/.test(base)) return refuse("PR_UNREADABLE", "Could not read the base branch commit from GitHub");
+  const base = readPrBase(exec, root, remote, pr);
+  if (!base) return refuse("PR_UNREADABLE", "Could not read the exact PR's base branch commit from GitHub");
   if (branch === null || head === null || status === null) return refuse("WORKTREE_UNREADABLE");
   if (branch !== branchFor(issue) || head !== remote.headRefOid)
     return refuse("STALE_HEAD", "Local branch/head does not match the GitHub PR head");

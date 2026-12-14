@@ -82,13 +82,13 @@ Guard receipts: review-record and repair-record results
 When the coordinator uses delegated review, it **must not block** waiting for the worker's review loop. The coordinator:
 
 1. **Authorizes the review round** (exact head, PR, dispatch) and grants the browser slot, then **ends its turn**. It does not loop on `review-wait` or `review-read`.
-2. Runs a **single non-blocking `review-read`** only when a wake-up arrives (native `ask`/`reply` from the worker, a scheduled supervise tick, or the worker's `worker_done`) or when it is about to take the next merge step for that issue.
+2. Uses a native worker wake (`ask`/`reply` or `worker_done`) as an opportunity for one non-blocking `review-read`. If no further worker wake is expected, name the operator as the next actor to resume the coordinator, unless an explicit notification is configured. A lease-supervision timer does not wake the coordinator or observe a browser reply.
 3. Treats `REPLY_TIMEOUT` from `review-wait`/`review-read` as **"check again later"**, not "retry now". A timeout is normal; the coordinator records the outcome and yields.
 
 **Lease and binding handling**:
 
 - If `LEASE_LOST` occurs when the coordinator later records or reconciles the review (`review-record`, `repair-record`, or `review-forget`), the lease has expired. The coordinator must **adopt with a new run ID** (`GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN --ttl-min 30`) before continuing. The old run's durable records are retained; the new run inherits the lease only.
-- If a follow-up dispatch (repair round) cannot be bound with `auto bind-native` (the guard does not expose an auto-bind for follow-ups), the coordinator must **prove the old dispatch terminal**, unbind it exactly, then create and bind a new `pending:START_REQUEST` before `worker-start --retry-of OLD_DISPATCH --retry-request START_REQUEST`. Ambiguity means leave the applicable binding intact and stop.
+- If a native follow-up cannot be bound with `auto bind-native`, stop and reconcile that exact dispatch and existing binding. Do not retry a completed predecessor or launch a second worker. Only a stopped or failed, provably exited attempt can use the guarded same-Task retry procedure.
 
 **Dirty worktrees**: The worker brief must require a clean, committed tree before handoff. The coordinator rejects any `worker_done` where `git status --short` in the worker's worktree is not empty; the worker must stage, commit, and push before signalling completion. `DIRTY_WORKTREE` from `repair-record` is a coordinator rejection signal, not a worker error.
 

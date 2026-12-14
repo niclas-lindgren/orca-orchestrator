@@ -169,7 +169,8 @@ describe("resume report", () => {
     expect(report(db, world({ workers: [wk("live")] }))).toMatchObject({ recommendation: "ATTACH_LIVE_WORKER" });
     const unv = report(db, world({ workers: [wk("unverifiable")] }));
     expect(unv).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
-    expect(unv.next.join("\n")).toMatch(/worker-read[\s\S]*send --to dispatch:[\s\S]*never a coordinator edit/);
+    expect(unv.next.join("\n")).toMatch(/worker-show[\s\S]*worker-read/);
+    expect(unv.next.join("\n")).not.toMatch(/send --to|worker-start/);
     const missing = report(db, world({ workers: [{ dispatchId: "ctx_1", taskId: "task_1", state: "failed", workspace: `repo::${path}` }] }));
     expect(missing).toMatchObject({ recommendation: "WORKER_UNVERIFIABLE" });
     expect(missing.next.join("\n")).not.toContain("--retry-of");

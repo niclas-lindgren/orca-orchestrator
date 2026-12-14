@@ -18,7 +18,7 @@ ORCA="${ORCA_CLI_COMMAND:-orca}"
 "$ORCA" skills get orchestration --full
 ```
 
-Use direct native commands for lifecycle. Use the installed `orca_guard` adapter for guards:
+Use direct native commands for lifecycle. This delivery path uses checkouts on the coordinator's execution host: pin local native lifecycle commands with `--environment local`, even when an Orca environment is already selected. Use the installed `orca_guard` adapter for guards:
 
 - Pi: `orca_guard({ group, command, args })`
 - Claude: `mcp__orca-orchestrator__orca_guard({ group, command, args })`
@@ -30,11 +30,11 @@ Never use `npm run auto`, `npm run orca`, `npx orca-orchestrator`, repository-lo
 **Hard rules for launching and recovering workers** (follow literally; full text in [hard-rules](references/hard-rules.md)):
 
 1. Run only commands written in this skill, the native guide or a receipt's `next`. Never use `orca agent launch`, `orca terminal create|send|write`, `--prompt`, `--from`, `--terminal` or a raw shell to start or steer an agent.
-2. Before **every** `worker-start`, run `GUARD orca launch-check --issue ISSUE`. `BLOCK` means stop and report. `ALLOW` means run only the command shape in its `next`.
+2. Before **every** `worker-start`, run `GUARD orca launch-check --issue ISSUE`. `BLOCK` means stop and report. `ALLOW` means run only the command shape in its `next`, using the exact native workspace `selector` returned by the guard.
 3. One issue is one worktree, one Task and one live worker. Never create a second Task for an issue. Never start a worker where an agent may be running. Two issues never share a worktree.
-4. A failed or timed-out start is **not** a dead agent: it can leave a healthy agent idle at its prompt. Run `worker-show`, `worker-read`, then `launch-check` before any new start.
+4. A failed or timed-out start is **not** a dead agent: it can leave a healthy agent idle at its prompt. On lost acknowledgement, use native `request-show --environment local --request START_REQUEST` on the same runtime, then follow the native receipt and inspect `worker-show`/`worker-read` if the dispatch is known. An absent request is not proof that nothing happened. Run `launch-check` before any new start.
 5. Never guess flags. After a usage error run `--help` once and correct once; a second failure means stop and report.
-6. Choose models only from the available list. You may select the worker model: pass an exact `provider/id` from `orca_worker_model({ action: "available" })`, or omit `--model` to use Pi's default. A vendor name is not a model; never build an ID from memory. See [hard-rules](references/hard-rules.md) section 6.
+6. Use the native target-workspace `agent models` catalog for launch-time model selection, or omit `--model` to use the harness default. A vendor name is not a model; never build an ID from memory. See [hard-rules](references/hard-rules.md) section 6.
 7. At most two launch attempts per issue per session, then stop and report. Stopping and reporting is always allowed.
 
 ## Checkpoints and wait ownership
@@ -53,7 +53,7 @@ Before selecting or claiming issues:
 
 1. Confirm clean coordinator checkout and read repository instructions plus `orca.config.json`.
 2. Confirm `gh auth status`.
-3. Confirm native Orca is reachable with `"$ORCA" status --json` and read the full orchestration skill.
+3. Confirm native Orca is reachable with `"$ORCA" status --environment local --json` and read the full orchestration skill.
 4. Call `GUARD auto status` to prove the installed adapter can load repository config/state.
 5. Prove browser review is ready with `GUARD orca review-check` (read-only: it opens the configured ChatGPT project page, checks the login and composer, closes its probe tab and creates no chat). Ready means `ok: true`. Treat only its refusal (`BROWSER_UNAVAILABLE`, `NOT_LOGGED_IN`, `COMPOSER_MISSING`, `WRONG_PROJECT`, ...) as a browser blocker. Do **not** infer browser health from `orca status` (`desktopWindowStatus`), `orca browser identity get`, `orca tab profile list` (not available from an SSH/headless host) or a tab showing `loaded: false`; none of these means review is unavailable. If `review-check` is unavailable in an older installed adapter, `GUARD orca review-open` is the same proof: record the page id and close the tab.
 6. Run `GUARD auto recover`.
@@ -67,20 +67,20 @@ Fetch open issues and comments with `gh api`. Build a dependency table from expl
 Create one run:
 
 ```bash
-"$ORCA" orchestration run-create --objective "Deliver issues #A, #B, #C with guarded review and exact-head merge" --json
+"$ORCA" orchestration run-create --environment local --objective "Deliver issues #A, #B, #C with guarded review and exact-head merge" --json
 ```
 
 For each issue create one durable Task. Express real dependencies with `--deps`; do not encode order in prose alone:
 
 ```bash
-"$ORCA" orchestration task-create --run "$NATIVE_RUN" --spec "Implement issue #A completely; stop before coordinator-owned review and merge" --deps '[]' --json
+"$ORCA" orchestration task-create --environment local --run "$NATIVE_RUN" --spec "Implement issue #A completely; stop before coordinator-owned review and merge" --deps '[]' --json
 ```
 
 Record the run and task ids. The coordinator session remains the sole approver and merger. By default it also runs every review; see [delegated review](references/delegated-review.md) for the opt-in mode where workers run the review/repair rounds and the coordinator only decides.
 
 ## Worker harness
 
-Every worker launch and retry uses the Pi harness: pass `--agent pi` explicitly, regardless of the coordinator's harness. The harness is separate from the model/provider: add `--model provider/id` with an exact ID from `orca_worker_model({ action: "available" })` that you select under hard rule 6 (a user-named model overrides yours), or omit it to use Pi's configured model. Quota or provider failures do not authorize a harness switch. If Pi is unavailable, stop and report the blocker rather than falling back to Claude Code, Codex, or another harness. This package's guard adapters are designed for the Pi harness.
+Use Pi by default: pass `--agent pi` explicitly, regardless of the coordinator's harness. For launch-time `--model`, use the exact native catalog ID under hard rule 6 (a user-named model overrides yours), or omit the flag to use the harness default. Quota or provider failures do not authorize a harness switch. If Pi is unavailable, stop and report the blocker rather than silently falling back to another harness.
 
 **User override:** To use a different Orca agent (e.g., `claude`, `codex`, `opencode`), set `WORKER_AGENT` before invoking the skill. The native orchestration skill says to ask the user when the agent isn't obvious from context. Record the choice:
 
@@ -123,7 +123,7 @@ provisional durable binding **before** native Orca can start the worker:
 
 1. Create the exact native issue worktree and retain its explicit selector:
    ```bash
-   "$ORCA" worktree create --name "agent-issue-$ISSUE" --branch "agent/issue-$ISSUE" \
+   "$ORCA" worktree create --environment local --name "agent-issue-$ISSUE" --branch "agent/issue-$ISSUE" \
      --issue "$ISSUE" --parent-worktree current --base-branch "$DEFAULT_BRANCH" --json
    ```
 2. Generate a durable `START_REQUEST`, then bind `pending:START_REQUEST`:
@@ -131,10 +131,12 @@ provisional durable binding **before** native Orca can start the worker:
    GUARD auto bind-native --issue ISSUE --owner OWNER --run RUN_ID --native-run NATIVE_RUN --task TASK_ID --dispatch pending:START_REQUEST --worktree WORKTREE_SELECTOR
    ```
 3. Run `GUARD orca launch-check --issue ISSUE --worktree WORKTREE_SELECTOR`. Each issue in the wave must have a **different** worktree; `bind-native` refuses `WORKTREE_IN_USE` if one is reused, and that issue leaves the wave. Only on `verdict: ALLOW`, and after the provisional binding succeeds, start the worker on the explicit worktree:
+   Use `LAUNCH_SELECTOR` from the `ALLOW` receipt (the native identity for the already bound path).
    ```bash
    "$ORCA" orchestration worker-start \
+     --environment local \
      --task "$TASK_ID" \
-     --worktree "$WORKTREE_SELECTOR" \
+     --worktree "$LAUNCH_SELECTOR" \
      --agent pi \
      --retry-request "$START_REQUEST" \
      --json
@@ -143,8 +145,9 @@ provisional durable binding **before** native Orca can start the worker:
 **With user override** (if `WORKER_AGENT` is set to a different agent):
    ```bash
    "$ORCA" orchestration worker-start \
+     --environment local \
      --task "$TASK_ID" \
-     --worktree "$WORKTREE_SELECTOR" \
+     --worktree "$LAUNCH_SELECTOR" \
      --agent "$WORKER_AGENT" \
      --retry-request "$START_REQUEST" \
      --json
@@ -162,7 +165,7 @@ The worker prompt must require branch `agent/issue-ISSUE`, issue acceptance test
 the configured gate, commits and push, and a handoff containing head SHA and
 evidence. Include the [provider-blocker question protocol](references/model-control.md#worker-questions-and-coordinator-notifications): when able to run tools, a worker uses native `ask` to notify the coordinator and ends its turn; it does not choose an unapproved model or forward the decision to the user itself. A worker unable to ask can still be recovered from a native escalation. After confirmed selection, the coordinator uses `reply` for the pending question or `send` for an escalation without a question, never both. With delegated review it must also carry OWNER, the current guard RUN_ID and the fixed review request template, and forbid the worker from claiming, renewing, adopting, releasing or resuming a founder park. A provisional binding blocks takeover even if the coordinator crashes
 or the lease expires during launch. On an ambiguous launch, keep the provisional
-binding and replay only with the same `--retry-request`. If launch is confirmed
+binding and use `request-show` before replaying. Replay only when the native procedure permits it, with the same `--retry-request` and unchanged command. If launch is confirmed
 not to have started, unbind the exact `pending:START_REQUEST` before cleanup.
 
 ## Supervision and recovery
@@ -170,8 +173,8 @@ not to have started, unbind the exact `pending:START_REQUEST` before cleanup.
 Use native Orca state only:
 
 ```bash
-"$ORCA" orchestration run-show --id "$NATIVE_RUN" --json
-"$ORCA" orchestration worker-show --dispatch "$DISPATCH_ID" --json
+"$ORCA" orchestration run-show --environment local --id "$NATIVE_RUN" --json
+"$ORCA" orchestration worker-show --environment local --dispatch "$DISPATCH_ID" --json
 ```
 
 Do not infer failure from silence. An unverifiable worker is still potentially active.
@@ -183,7 +186,7 @@ Do not infer failure from silence. An unverifiable worker is still potentially a
 - After three failed starts, the native circuit breaker requires explicit user direction before reopening work.
 - Use `worker-abandon` or `worker-release` only when the native contract authorizes it; never delete evidence to make a slot appear free.
 
-For a replacement, first prove the old dispatch terminal and unbind it exactly. While the lease is still live, create and bind the new `pending:START_REQUEST` before calling `worker-start --agent pi --retry-of OLD_DISPATCH --retry-request START_REQUEST` (or `--agent "$WORKER_AGENT"` with user override); finalize the binding with the new receipt. Ambiguity means leave the applicable old or provisional binding intact and stop.
+For a replacement, first prove the old dispatch terminal and unbind it exactly. While the lease is still live, create and bind the new `pending:START_REQUEST` before calling `worker-start --environment local --agent pi --retry-of OLD_DISPATCH --retry-request START_REQUEST` (or `--agent "$WORKER_AGENT"` with user override); finalize the binding with the new receipt. Ambiguity means leave the applicable old or provisional binding intact and stop.
 
 ## Resuming after a lost coordinator or worker
 
@@ -198,12 +201,12 @@ GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN
 
 Never "pick up from the branch" by editing it yourself, and never create a second worktree. `resume-report` is read-only and returns a `checkpoint` verdict (`SAFE_TO_CONTINUE`, `RECONCILE_FIRST`, `DO_NOT_REUSE`, `NO_CHECKPOINT`); never skip reconciling it or restart work it records as done. Act on `recommendation`; `UNRELIABLE`, `LEASE_LIVE`, `WORKER_UNVERIFIABLE`, `BINDING_UNRESOLVED` and `RUN_TERMINAL` mean stop and report. `GUARD orca next-action --issue ISSUE` gives the same verdict as one typed `operation`; it is a hint, not authority.
 
-`adopt` needs the old lease to be expired or handed over (`GUARD auto handover --issue ISSUE --owner OLD_OWNER --run OLD_RUN` by the old coordinator) and keeps the native binding, which the new coordinator now owns. A live lease is refused. It transfers the issue lease only; bind to the native Run itself with `"$ORCA" orchestration run-use --id NATIVE_RUN` so the old Run's mail reaches you. With no run row yet, use `claim`. Founder approvals given to the old session are **not** inherited; ask again. Then follow `recommendation`:
+`adopt` needs the old lease to be expired or handed over (`GUARD auto handover --issue ISSUE --owner OLD_OWNER --run OLD_RUN` by the old coordinator) and keeps the native binding, which the new coordinator now owns. A live lease is refused. It transfers the issue lease only; bind to the native Run itself with `"$ORCA" orchestration run-use --environment local --id NATIVE_RUN` so the old Run's mail reaches you. With no run row yet, use `claim`. Founder approvals given to the old session are **not** inherited; ask again. Then follow `recommendation`:
 
 - `ATTACH_LIVE_WORKER`: do not start another worker. Run `worker-show` and, for a Pi worker, `send --to dispatch:ID` to brief it. For a non-Pi worker follow the [harness migration](references/harness-migration.md) procedure instead of reopening it. `send` to a finished worker reopens it as a follow-up Task.
 - `WORKER_COMPLETED`: verify the existing handoff and proceed to review/merge if implementation is complete. If repairs are justified, follow the shared resuming-workers procedure for native follow-up; do not retry a successful Task as a failed start or repair it yourself.
-- `RESTART_WORKER_ON_SAME_TASK`: only for a dispatch `worker-list` shows with `liveness: exited`. Unbind the exact dead dispatch, bind `pending:REQ`, then `worker-start --task TASK --retry-of DISPATCH --worktree id:WORKTREE --agent "$WORKER_AGENT" --retry-request REQ`, sending the report's `specPreface` as a continuation handoff to the confirmed dispatch (a retry retains its original Task spec). After Orca's breaker trips, only the user reopens the Task.
-- `LAUNCH_WORKER_IN_EXISTING_WORKTREE`: `worker-start --spec ... --worktree id:WORKTREE --agent "$WORKER_AGENT"`, with the `specPreface` lines from the report so the worker continues the existing commits and uncommitted work instead of restarting. Do not use `new-child`.
+- `RESTART_WORKER_ON_SAME_TASK`: only for a dispatch `worker-list` shows with `liveness: exited`. Unbind the exact dead dispatch, bind `pending:REQ`, then `worker-start --environment local --task TASK --retry-of DISPATCH --worktree LAUNCH_SELECTOR --agent "$WORKER_AGENT" --retry-request REQ`, sending the report's `specPreface` as a continuation handoff to the confirmed dispatch (a retry retains its original Task spec). After Orca's breaker trips, only the user reopens the Task.
+- `LAUNCH_WORKER_IN_EXISTING_WORKTREE`: Use the existing Task if confirmed; otherwise create one Task only after proving none owns this worktree. Include the report's `specPreface` in that Task or the continuation handoff. Use the normal provisional binding, `launch-check`, and local start by Task ID so the worker continues the existing commits and uncommitted work instead of restarting. Do not use `new-child`.
 - `RECREATE_WORKTREE_FOR_BRANCH`: the branch has no registered worktree. Pass `--branch BRANCH --base-branch BRANCH`: verified on Orca 1.4, `--branch` alone creates a **new** branch from the default base (often suffixed `-2`) and leaves the existing commits behind. Confirm `result.worktree.branch` and its head before working; stop on a suffixed name. Then continue the shared resuming-workers procedure: inspect the original native identities and attach or launch a worker in this exact worktree. Setup completion is not worker readiness.
 - `CLEANUP`: a PR is merged; go to cleanup.
 
@@ -216,7 +219,7 @@ The coordinator never edits the worker's worktree, so "fix it" means **route the
 1. `GUARD orca resume-report --issue ISSUE` and list **every** dispatch on that Task and worktree, not only the one the guard binding names (a stale binding can point at an exited dispatch while a later one still exists).
 2. Write a repair brief: the exact failing check or finding, file and line, what must stay true (reconcile the cause, for example map the new entries rather than only changing an expected count), and the required gate and push.
 3. Deliver it by the first applicable route:
-   - a worker that is live and idle, **including `liveness: unverifiable`**: `worker-read --dispatch ID` to see whether an agent is still there, then `"$ORCA" orchestration send --to dispatch:ID --subject ... --body ...` with the brief. Do not start another agent beside it.
+   - a worker that native `worker-show` proves is `liveness: live` and idle: send the brief with `"$ORCA" orchestration send --environment local --to dispatch:ID --subject ... --body ...`. Do not start another agent beside it. `worker-read` may provide context, but retained output does not prove liveness; on `unverifiable`, inspect and report without sending or relaunching.
    - a worker proven exited (`liveness: exited`): same-Task retry through `launch-check` and `worker-start --retry-of`, with the brief as the continuation handoff.
    - no worker you can reach and Orca cannot prove one gone: report that blocker with the `worker-show`/`worker-read` evidence. Do not edit, start a duplicate or bypass `launch-check`; offer the operator the native release/abandon route (only when Orca authorizes it), their own edit, or the scoped override in the delivery override procedure.
 4. A live lease held by another identity (`LEASE_LIVE`) needs `auto handover` or `auto adopt` before you act; never ignore it.
@@ -247,13 +250,13 @@ Read [browser routing and interrupted sends](references/browser-review.md) befor
 In fleet mode the coordinator **must not block** on review. The coordinator:
 
 1. Sends the review request, records the chat with `GUARD auto review-record`, and **ends its turn**. It does not loop on `review-wait`.
-2. Runs a **single non-blocking `review-read`** only when a wake-up arrives (native `ask`/`reply` or a scheduled supervise tick) or when it is about to take the next merge step for that issue.
+2. Records who will initiate the next check before yielding. A native worker wake (such as `ask`, `reply` or `worker_done`) is an opportunity to run one non-blocking `review-read`, not evidence that the browser review finished. If no further worker wake is expected, tell the operator to resume this coordinator for the next check; an explicitly configured notification can also prompt that check. The `supervise` timer renews a lease only and cannot wake the coordinator or detect a browser reply.
 3. Treats `REPLY_TIMEOUT` from `review-wait`/`review-read` as **"check again later"**, not "retry now". A timeout is normal; the coordinator records the outcome and yields.
 
 **Lease and binding handling**:
 
 - If `LEASE_LOST` occurs when recording a review (`review-record` or `repair-record`), the lease has expired. The coordinator must **adopt with a new run ID** (`GUARD auto adopt --issue ISSUE --owner OWNER --run NEW_RUN_ID --from-run OLD_RUN --ttl-min 30`) before continuing. The old run's durable records are retained; the new run inherits the lease only.
-- If a follow-up dispatch cannot be bound with `auto bind-native` (the guard does not expose an auto-bind for follow-ups), the coordinator must **prove the old dispatch terminal**, unbind it exactly, then create and bind a new `pending:START_REQUEST` before `worker-start --retry-of OLD_DISPATCH --retry-request START_REQUEST`. Ambiguity means leave the applicable binding intact and stop.
+- If a native follow-up cannot be bound with `auto bind-native`, stop and reconcile the exact follow-up and existing binding. Never retry the completed predecessor or create a second worker to work around a binding failure. Same-Task retry applies only to a failed or stopped, provably exited attempt under the native recovery procedure.
 
 **Dirty worktrees**: Formatter drift must not block `repair-record` with `DIRTY_WORKTREE`. The **worker brief must require a clean, committed tree before handoff**. The coordinator rejects any handoff where `git status --short` is not empty or the working tree has uncommitted changes; the worker must stage, commit, and push before signalling completion.
 
@@ -262,7 +265,7 @@ Parallelism ends at review. Process one issue at a time through the full guarded
 1. Ensure its PR is open, non-draft, and current.
 2. Renew the lease and repeat plan authority. Immediately before merge run `GUARD auto auth-check --issue ISSUE --phase merge --pr PR --owner OWNER --run RUN_ID`.
 3. Open a fresh ChatGPT review chat with `GUARD orca review-open`, then `GUARD orca review-send --page PAGE --message-file FILE` with a pointer-only request (repository, PR **number**, exact head SHA and file paths; never the diff, source or a URL; see the request template in [delegated review](references/delegated-review.md)). Record the chat: `GUARD auto review-record --issue ISSUE --owner OWNER --run RUN_ID --url CONVERSATION_URL --page PAGE --head SHA`.
-4. Read the verdict with `review-wait`, then `review-read`, as bounded in the non-blocking rules above. Silence, timeout, stale SHA, or ambiguous output is not approval.
+4. Read the verdict using the non-blocking `review-read` procedure above. `review-wait` is not a fleet wake mechanism. Silence, timeout, stale SHA, or ambiguous output is not approval.
 5. Before each repair call `GUARD auto repair-record --issue ... --pr ... --head ... --findings-file ...`.
 6. Dispatch code/test repairs and merge-conflict resolution to the worker through native recovery/follow-up on the existing Task lineage. Require the worker to run the full configured gate and push, then start a **new review chat** for the **new head**; an old verdict never carries over. Never edit or commit the worker's implementation from the coordinator.
 7. Wait for required CI with bounded polling.

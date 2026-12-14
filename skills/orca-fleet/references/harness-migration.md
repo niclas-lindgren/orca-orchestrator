@@ -54,14 +54,15 @@ GUARD auto unbind-native --issue ISSUE --owner OWNER --run RUN_ID --dispatch OLD
 GUARD auto bind-native --issue ISSUE --owner OWNER --run RUN_ID --native-run NATIVE_RUN --task TASK_ID --dispatch pending:START_REQUEST --worktree WORKTREE_SELECTOR
 ```
 
-Only after the provisional binding succeeds:
+Only after the provisional binding succeeds, run `GUARD orca launch-check --issue ISSUE --worktree WORKTREE_SELECTOR` again immediately before the start. Use `LAUNCH_SELECTOR` from its `ALLOW` receipt:
 
 ```bash
 "$ORCA" orchestration worker-start \
+  --environment local \
   --task "$TASK_ID" \
   --run "$NATIVE_RUN" \
   --retry-of "$OLD_DISPATCH" \
-  --worktree "$WORKTREE_SELECTOR" \
+  --worktree "$LAUNCH_SELECTOR" \
   --agent pi \
   --retry-request "$START_REQUEST" \
   --json
@@ -69,7 +70,7 @@ Only after the provisional binding succeeds:
 
 Use Pi's configured model unless the user selected one. A provider or quota failure does not authorize another harness. Do not pass creation flags for an existing worktree.
 
-On an ambiguous launch, keep the provisional binding and inspect native state. Any permitted replay must use the same `--retry-request`; never issue another launch id while the first could have started. Respect the circuit breaker: stop and request the native user-directed recovery procedure rather than creating a new Task or Run to evade it.
+On an ambiguous launch, keep the provisional binding and check `request-show --environment local --request START_REQUEST` before any native replay. Any permitted replay must use the same `--retry-request`; never issue another launch id while the first could have started. Respect the circuit breaker: stop and request the native user-directed recovery procedure rather than creating a new Task or Run to evade it.
 
 Confirm the new dispatch identifies Pi in the receipt or `worker-show`, then finalize:
 
