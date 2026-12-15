@@ -121,7 +121,7 @@ If `auth-check` requires founder/user input, stop, preserve evidence and do not 
 Start at most three workers. Follow the [worker harness policy](#worker-harness) for every launch, retry, and repair follow-up. Close the launch-to-binding race by recording a
 provisional durable binding **before** native Orca can start the worker:
 
-1. Create the exact native issue worktree and retain its explicit selector:
+1. Create the exact native issue worktree and retain its explicit selector. When native setup includes an expensive install or gate, apply the [fenced grant procedure](references/worker-environment.md#fenced-gate-and-install-grants) before `worktree create` and until the operation is proven stopped:
    ```bash
    "$ORCA" worktree create --environment local --name "agent-issue-$ISSUE" --branch "agent/issue-$ISSUE" \
      --issue "$ISSUE" --parent-worktree current --base-branch "$DEFAULT_BRANCH" --json
@@ -163,7 +163,7 @@ The durable Task spec must carry the [worker continuation protocol](references/w
 
 The worker prompt must require branch `agent/issue-ISSUE`, issue acceptance tests,
 the configured gate, commits and push, and a handoff containing head SHA and
-evidence. Include the [provider-blocker question protocol](references/model-control.md#worker-questions-and-coordinator-notifications): when able to run tools, a worker uses native `ask` to notify the coordinator and ends its turn; it does not choose an unapproved model or forward the decision to the user itself. A worker unable to ask can still be recovered from a native escalation. After confirmed selection, the coordinator uses `reply` for the pending question or `send` for an escalation without a question, never both. With delegated review it must also carry OWNER, the current guard RUN_ID and the fixed review request template, and forbid the worker from claiming, renewing, adopting, releasing or resuming a founder park. A provisional binding blocks takeover even if the coordinator crashes
+evidence. Include the [fenced grant procedure](references/worker-environment.md#fenced-gate-and-install-grants) in every Task spec and continuation for dependency bootstrap and the full gate, including repair runs. Supply the issue, active OWNER and guard RUN_ID, and confirm the exact dispatch binding before the worker takes a grant. Include the [provider-blocker question protocol](references/model-control.md#worker-questions-and-coordinator-notifications): when able to run tools, a worker uses native `ask` to notify the coordinator and ends its turn; it does not choose an unapproved model or forward the decision to the user itself. A worker unable to ask can still be recovered from a native escalation. After confirmed selection, the coordinator uses `reply` for the pending question or `send` for an escalation without a question, never both. With delegated review it must also carry OWNER, the current guard RUN_ID and the fixed review request template, and forbid the worker from claiming, renewing, adopting, releasing or resuming a founder park. A provisional binding blocks takeover even if the coordinator crashes
 or the lease expires during launch. On an ambiguous launch, keep the provisional
 binding and use `request-show` before replaying. Replay only when the native procedure permits it, with the same `--retry-request` and unchanged command. If launch is confirmed
 not to have started, unbind the exact `pending:START_REQUEST` before cleanup.
@@ -217,7 +217,7 @@ Never "pick up from the branch" by editing it yourself, and never create a secon
 The coordinator never edits the worker's worktree, so "fix it" means **route the fix to the worker**, not "make the change myself". Waiting for "coordinator edit access" is a sign of misrouting.
 
 1. `GUARD orca resume-report --issue ISSUE` and list **every** dispatch on that Task and worktree, not only the one the guard binding names (a stale binding can point at an exited dispatch while a later one still exists).
-2. Write a repair brief: the exact failing check or finding, file and line, what must stay true (reconcile the cause, for example map the new entries rather than only changing an expected count), and the required gate and push.
+2. Write a repair brief: the exact failing check or finding, file and line, what must stay true (reconcile the cause, for example map the new entries rather than only changing an expected count), and the required grant-protected gate and push. Include the current lease identity and [fenced grant procedure](references/worker-environment.md#fenced-gate-and-install-grants) even if the original Task lacked it.
 3. Deliver it by the first applicable route:
    - a worker that native `worker-show` proves is `liveness: live` and idle: send the brief with `"$ORCA" orchestration send --environment local --to dispatch:ID --subject ... --body ...`. Do not start another agent beside it. `worker-read` may provide context, but retained output does not prove liveness; on `unverifiable`, inspect and report without sending or relaunching.
    - a worker proven exited (`liveness: exited`): same-Task retry through `launch-check` and `worker-start --retry-of`, with the brief as the continuation handoff.
@@ -269,7 +269,7 @@ Parallelism ends at review. Process one issue at a time through the full guarded
 5. Before each repair call `GUARD auto repair-record --issue ... --pr ... --head ... --findings-file ...`.
 6. Dispatch code/test repairs and merge-conflict resolution to the worker through native recovery/follow-up on the existing Task lineage. Require the worker to run the full configured gate and push, then start a **new review chat** for the **new head**; an old verdict never carries over. Never edit or commit the worker's implementation from the coordinator.
 7. Wait for required CI with bounded polling.
-8. Repeat merge authority and call `GUARD orca verify-head --issue ISSUE --owner OWNER --run RUN_ID --pr PR`.
+8. Repeat merge authority and call `GUARD orca verify-head --issue ISSUE --owner OWNER --run RUN_ID --pr PR` under `gate:full` using the [fenced grant procedure](references/worker-environment.md#fenced-gate-and-install-grants). Acquire and check before calling; check again and confirm release after exit. Do not advance if the grant was refused or lost, release is unresolved, or `verify-head` did not pass. After a wait, re-establish current authority and revision evidence before proceeding.
 9. Immediately squash-merge with `gh pr merge "$PR" --squash --delete-branch=false --match-head-commit "$VERIFIED_HEAD"`. If GitHub or the head changes after verification, verify again; never force merge.
 
 Never review or merge two fleet issues concurrently. A failed issue does not authorize weakening safeguards for the others.

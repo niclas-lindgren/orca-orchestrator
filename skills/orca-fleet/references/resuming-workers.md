@@ -9,7 +9,7 @@ Read [worker continuation](worker-continuation.md) for conditional TASK.md check
 1. Load the execution binary's orchestration guide and `references/recovery-and-cleanup.md`. Read `GUARD orca resume-report --issue ISSUE`, the issue, and repository policy. Preserve the report's `specPreface` and original Run/Task/dispatch identities.
 2. Stop for unreadable state, another live lease, unresolved bindings, unproven liveness, pause or a terminal guard decision. `liveness: unverifiable`, silence and a timeout are not exit evidence. Never create a new Task or Run to evade a breaker or unresolved attempt.
 3. Adopt the exact old guard run (or claim only if no row exists), renew the lease and pass plan authority. Founder approval is not inherited. Bind the coordinator to the existing native Run with `run-use`; do not create a replacement Run when one already owns the Task.
-4. If only the branch remains, recreate its worktree with `--branch BRANCH --base-branch BRANCH`, using native Orca. Confirm the returned branch and head match the preserved branch; stop on a suffix or mismatch. Record its exact selector and path. This is an intermediate step, never a completed resume.
+4. If only the branch remains, recreate its worktree with `--branch BRANCH --base-branch BRANCH`, using native Orca. Confirm the returned branch and head match the preserved branch; stop on a suffix or mismatch. Record its exact selector and path. If native setup includes an expensive install or gate, use the [fenced grant procedure](worker-environment.md#fenced-gate-and-install-grants) before creation and until the operation is proven stopped. This is an intermediate step, never a completed resume.
 
 ## Attach or launch in the exact worktree
 
@@ -27,7 +27,7 @@ For an existing worktree, `worker-start` launches the agent separately; it does 
 
 ## Confirm the resume before reporting success
 
-Require a confirmed `ready` launch receipt, or reconcile an ambiguous receipt with native `worker-show`. Verify Run, Task, dispatch, harness and exact worktree, then finalize the guard binding with that dispatch. Deliver the continuation handoff through native `send`: existing commits, dirty paths, PR, remaining work, prior check evidence and review findings. A same-Task retry retains its original spec; `--spec` is not how to add context to a retry.
+Require a confirmed `ready` launch receipt, or reconcile an ambiguous receipt with native `worker-show`. Verify Run, Task, dispatch, harness and exact worktree, then finalize the guard binding with that dispatch. Deliver the continuation handoff through native `send`: existing commits, dirty paths, PR, remaining work, prior check evidence and review findings. Include the current issue lease identity, confirmed dispatch and [fenced grant procedure](worker-environment.md#fenced-gate-and-install-grants) for dependency installs and full gates. Reconcile outstanding grants before resuming expensive work. A same-Task retry retains its original spec; `--spec` is not how to add context to a retry.
 
 Require the worker to inspect `git log` and `git status`, preserve inherited work, and acknowledge the handoff before treating it as resumed work. If it completes before acknowledgment, reconcile its completion evidence instead of reopening it accidentally. End the coordinator turn and await native notifications rather than polling or running the implementation yourself.
 
