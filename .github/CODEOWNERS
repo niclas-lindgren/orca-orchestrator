@@ -1,0 +1,12 @@
+# Guard / safety layer: @niclas-lindgren must approve merges that touch these paths.
+# Everything else can merge once CI passes.
+/src/orca/                                      @niclas-lindgren
+/src/auto/                                      @niclas-lindgren
+/src/delivery/                                  @niclas-lindgren
+/src/eval/                                      @niclas-lindgren
+/evals/                                         @niclas-lindgren
+/orca.config.json                               @niclas-lindgren
+/AGENTS.md                                      @niclas-lindgren
+/skills/orca-fleet/references/hard-rules.md     @niclas-lindgren
+/skills/orca-fleet/references/browser-review.md @niclas-lindgren
+/.github/                                       @niclas-lindgren
