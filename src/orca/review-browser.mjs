@@ -91,6 +91,33 @@ const normDraft = (t) => t.replace(/\r\n?/g, "\n").replace(/\n(?:[\t ]*\n)+/g, "
 
 const refuse = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
 
+class ReviewGrantLost extends Error {
+  constructor(grantCode) {
+    super("Review-browser grant lost");
+    this.grantCode = grantCode;
+  }
+}
+
+function assertReviewGrant(checkReviewGrant) {
+  if (!checkReviewGrant) return;
+  const verdict = checkReviewGrant();
+  if (verdict?.ok !== true) throw new ReviewGrantLost(verdict?.code ?? "GRANT_STATE_UNAVAILABLE");
+}
+
+// Orca 1.4.309 pins the page/URL, not our grant. Check locally immediately before each native call
+// in Send/Delete, including reads, so fallbacks and verification cannot continue after custody loss.
+function fencedBrowserExec(exec, checkReviewGrant) {
+  if (!checkReviewGrant) return exec;
+  return (...args) => {
+    assertReviewGrant(checkReviewGrant);
+    return exec(...args);
+  };
+}
+
+const grantRefusal = (error, detail) => ({
+  ...refuse("REVIEW_GRANT_INVALID", detail), grantCode: error.grantCode, grantStillHeld: false,
+});
+
 function orca(exec, cwd, args) {
   const result = exec(process.env.ORCA_CLI_COMMAND || "orca", [...args, "--json"], cwd, { timeoutMs: BROWSER_CALL_TIMEOUT_MS });
   try {
@@ -562,13 +589,16 @@ function typedFill(exec, cwd, pageId, url, message) {
 }
 
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage, checkReviewGrant = null }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
   repoRoot = scope.cwd;
+  exec = fencedBrowserExec(exec, checkReviewGrant);
   const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
   let release;
+  let recordedIntent;
+  let clickOutcome;
   try {
     release = acquireSendLock(paths);
     if (!release) return { ...refuse("SEND_LOCKED", "Another send or a crashed sender owns this page. Use read-only review-reconcile; locks never expire automatically."), lockFile: paths.lock };
@@ -691,14 +721,18 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const intent = { version: 1, pageId, url: focused.url, outsideProject: focused.outsideProject === true, beforeCount: baseline.messages.length, ...(baselineLastId ? { beforeLastId: baselineLastId } : {}),
       messageHash: messageHash(normDraft(message)), looseHash: legacyLooseMessageHash(message), looseHashV2: looseMessageHash(message), history: previous ? [...(previous.history ?? []), previous.messageHash] : [],
       state: "attempted", createdAt: new Date().toISOString() };
-    // Failure/crash from this point is ambiguous even if the browser reports an error.
+    // Do not create a pending intent for an already-lost grant. The fenced executor checks again
+    // after the write, immediately before the click. Never erase a pending intent on refusal.
+    assertReviewGrant(checkReviewGrant);
     writeSendIntent(paths, intent);
+    recordedIntent = intent;
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
     // The outcome is recorded immediately after the click and before any reconciliation: a crash between the click and
     // the record must not leave an intent that later reconciliation could attribute. A failed write stops here.
     const attempted = { ...intent, click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) };
     try {
       writeSendIntent(paths, attempted);
+      clickOutcome = attempted;
     } catch (error) {
       return refuse("SEND_STATE_UNAVAILABLE", `The Send click outcome could not be recorded (${String(error.message ?? error).slice(0, 120)}); the request may have been sent. Reconcile with the same page and message file; do not resend.`);
     }
@@ -718,6 +752,16 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     writeSendIntent(paths, { ...attempted, state: "sent", sentUrl: sent.url, ...(sent.lastId ? { sentLastId: sent.lastId } : {}) });
     return { ...sent, reconciled: false, outsideProject: attempted.outsideProject === true };
   } catch (error) {
+    if (error instanceof ReviewGrantLost) {
+      return {
+        ...grantRefusal(error, recordedIntent
+          ? "The review-browser grant was lost after recording Send intent. Preserve the page and reconcile with the same page and message file under live custody; do not resend."
+          : "The review-browser grant was lost; no new Send click was attempted. Preserve the page and any prior evidence."),
+        pageId,
+        ...(recordedIntent ? { url: recordedIntent.url, messageHash: recordedIntent.messageHash, submission: clickOutcome ? "unconfirmed" : "not-attempted" } : {}),
+        ...(clickOutcome ? { click: clickOutcome.click, ...(clickOutcome.clickError ? { clickError: clickOutcome.clickError } : {}) } : {}),
+      };
+    }
     return refuse("SEND_STATE_UNAVAILABLE", `Send state could not be safely read or written; preserve the page and reconcile before any retry. ${String(error.message).slice(0, 200)}`);
   } finally {
     if (release) {
@@ -907,10 +951,11 @@ function closeTab(exec, cwd, pageId) {
   return !orca(exec, cwd, ["tab", "close", "--page", pageId]).error;
 }
 
-function verifyConversationGone(exec, cwd, url, deletedConversationId) {
+function verifyConversationGone(exec, cwd, url, deletedConversationId, deletion) {
   const created = orca(exec, cwd, ["tab", "create", "--url", url]);
   if (created.error) return refuse("DELETE_VERIFY_OPEN_FAILED", created.error);
   const verifyPageId = created.value.browserPageId;
+  deletion.verificationPageId = verifyPageId;
   let confirmed = false;
   let detail = url;
   for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -931,7 +976,9 @@ function verifyConversationGone(exec, cwd, url, deletedConversationId) {
     }
     if (attempt < 9) defaultSleep(1_000);
   }
+  deletion.confirmed = confirmed;
   const verificationTabClosed = closeTab(exec, cwd, verifyPageId);
+  deletion.verificationTabClosed = verificationTabClosed;
   return confirmed
     ? { ok: true, verificationTabClosed }
     : refuse("DELETE_NOT_CONFIRMED", `Re-opening ${url} still showed conversation ${deletedConversationId} (${detail})`);
@@ -950,13 +997,28 @@ export function reviewDelete({
   firstMessage,
   projectId = reviewProjectId(),
   workspace,
+  checkReviewGrant = null,
 }) {
   if (!normMessage(firstMessage)) {
     return refuse("FIRST_MESSAGE_REQUIRED", "Pass the exact first message this flow sent to the chat");
   }
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
-  repoRoot = scope.cwd;
+  const deletion = {};
+  try {
+    return reviewDeleteInScope(fencedBrowserExec(exec, checkReviewGrant), scope.cwd, pageId, projectId, firstMessage, deletion, checkReviewGrant);
+  } catch (error) {
+    if (!(error instanceof ReviewGrantLost)) throw error;
+    return {
+      ...grantRefusal(error, deletion.click
+        ? "The review-browser grant was lost after the Delete confirmation click. Inspect the recorded conversation under live custody before any retry or tab cleanup."
+        : "The review-browser grant was lost before the Delete confirmation click. No deletion was attempted."),
+      ...(deletion.click ? { deletion } : {}),
+    };
+  }
+}
+
+function reviewDeleteInScope(exec, repoRoot, pageId, projectId, firstMessage, deletion, checkReviewGrant) {
   const focused = focus(exec, repoRoot, pageId, projectId);
   if (!focused.ok) return focused;
   if (!focused.outsideProject && !isReviewProjectUrl(focused.url, { conversation: true, projectId })) {
@@ -978,7 +1040,7 @@ export function reviewDelete({
     return refuse("NOT_A_FLOW_CHAT", "First message differs from the one this flow sent; refusing to delete");
   }
 
-  const step = (needRole, needNames, resolve) => {
+  const step = (needRole, needNames, resolve, confirmation) => {
     const page = snapshot(exec, repoRoot, pageId);
     if (!page.ok) return page;
     const names = Array.isArray(needNames) ? needNames : [needNames];
@@ -990,9 +1052,15 @@ export function reviewDelete({
     if (conversationId(f.url) !== deletedConversationId) return refuse("CONVERSATION_CHANGED", f.url);
     if (f.url !== focused.url) return refuse("CONVERSATION_CHANGED", f.url);
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", ref]);
+    if (confirmation) {
+      // Keep the target and click outcome before checking custody, even if the click returned an error.
+      Object.assign(deletion, { pageId, url: focused.url, conversationId: deletedConversationId, confirmed: false,
+        click: clicked.error ? "error" : "ok", ...(clicked.error ? { clickError: clicked.code ?? "CLICK_FAILED" } : {}) });
+      assertReviewGrant(checkReviewGrant);
+    }
     return clicked.error ? browserFailure("CLICK_FAILED", clicked) : { ok: true };
   };
-  for (const [role, name, resolve] of [
+  for (const [role, name, resolve, confirmation] of [
     [
       "button",
       ["More", "Chat actions"],
@@ -1003,13 +1071,14 @@ export function reviewDelete({
       "button",
       "Delete chat",
       (page) => refInside(page.text, /^- dialog "Delete chat\?"$/, "button", "Delete chat"),
+      true,
     ],
   ]) {
-    const done = step(role, name, resolve);
+    const done = step(role, name, resolve, confirmation);
     if (!done.ok) return done;
   }
 
-  const verified = verifyConversationGone(exec, repoRoot, focused.url, deletedConversationId);
+  const verified = verifyConversationGone(exec, repoRoot, focused.url, deletedConversationId, deletion);
   const tabClosed = closeTab(exec, repoRoot, pageId);
   if (!verified.ok) return { ...verified, tabClosed };
   return {

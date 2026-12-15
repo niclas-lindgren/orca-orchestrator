@@ -170,11 +170,25 @@ export function main(argv, options) {
   try { required = isReview && activeConfig().resources?.requireReviewGrant === true; } catch { required = false; }
   if (isReview && (grant || required)) {
     if (!grant) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_REQUIRED", error: "resources.requireReviewGrant is set: pass --grant-token, --grant-issue, --grant-owner and --grant-run for the review-browser grant" } };
-    const verdict = withGrantDb(options.repoRoot, (db) => checkResource(db, { resource: "review-browser", ...grant, now: (options.now ?? (() => Date.now()))() }));
+    const now = options.now ?? Date.now;
+    const checkReviewGrant = () => {
+      try {
+        return withGrantDb(options.repoRoot, (db) => checkResource(db, { resource: "review-browser", ...grant, now: now() }));
+      } catch {
+        return { ok: false, code: "GRANT_STATE_UNAVAILABLE" };
+      }
+    };
+    const verdict = checkReviewGrant();
     if (!verdict.ok) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_INVALID", grantCode: verdict.code, error: "the review-browser grant is not held by this exact run and token; nothing was sent to the browser" } };
-    const out = mainUnguarded(stripped, options);
-    // A grant lost during the operation is reported, never ignored.
-    const after = withGrantDb(options.repoRoot, (db) => checkResource(db, { resource: "review-browser", ...grant, now: (options.now ?? (() => Date.now()))() }));
+    const fencedMutation = ["review-send", "review-delete"].includes(stripped[0]);
+    const out = mainUnguarded(stripped, { ...options, checkReviewGrant: fencedMutation ? checkReviewGrant : null });
+    if (out.result.grantStillHeld === false) return out;
+    const after = checkReviewGrant();
+    // Preserve final evidence even if the last browser step completed before custody could be rechecked.
+    if (fencedMutation && out.result.ok && !after.ok) {
+      return { code: 1, result: { ...out.result, ok: false, code: "REVIEW_GRANT_INVALID", grantCode: after.code, grantStillHeld: false,
+        detail: "The review-browser grant was lost by the end of the operation. Retain the observed evidence and reconcile before any retry." } };
+    }
     return { ...out, result: { ...out.result, grantStillHeld: after.ok === true } };
   }
   return mainUnguarded(stripped, options);
@@ -203,7 +217,7 @@ function withGrantDb(repoRoot, fn) {
   try { return fn(db); } finally { db.close(); }
 }
 
-function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null, readHostFn = null }) {
+function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null, readHostFn = null, checkReviewGrant = null }) {
   const parsed = parseArgs(argv);
   if (parsed.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: parsed.error } };
   const { command, issue, owner, runId, agent } = parsed;
@@ -380,8 +394,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       : command === "review-check" ? reviewCheck(base)
       : command === "review-diagnostics" ? reviewDiagnostics({ ...base, pageId: parsed.pageId })
       : command === "review-reconcile" ? reviewReconcile({ ...base, pageId: parsed.pageId, message: messageText.trim() })
-      : command === "review-send" ? reviewSend({ ...base, pageId: parsed.pageId, message: messageText.trim(), ...(priorMessageText !== undefined ? { priorMessage: priorMessageText.trim() } : {}) })
-      : command === "review-delete" ? reviewDelete({ ...base, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
+      : command === "review-send" ? reviewSend({ ...base, checkReviewGrant, pageId: parsed.pageId, message: messageText.trim(), ...(priorMessageText !== undefined ? { priorMessage: priorMessageText.trim() } : {}) })
+      : command === "review-delete" ? reviewDelete({ ...base, checkReviewGrant, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
       : command === "review-read" ? reviewRead({ ...base, pageId: parsed.pageId })
       : reviewWait({ ...base, pageId: parsed.pageId });
     return { code: receipt.ok ? 0 : 1, result: receipt };
