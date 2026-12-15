@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { verifyHead } from "../src/orca/verify-head.mjs";
+import { activeConfig, setActiveConfig } from "../src/config.mjs";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -81,6 +82,15 @@ describe("Orca coordinator verify-head", () => {
       expect(f.run()).toMatchObject({ ok: false, code: "PR_NOT_ELIGIBLE" });
       expect(f.calls.some(call => call.startsWith("npm"))).toBe(false);
     }
+  });
+  it("rejects a repository switch during the gate even with identical head and base", () => {
+    const original = activeConfig();
+    setActiveConfig({ ...original, repo: undefined });
+    try {
+      const f = fixture({ secondPR: { ...pr, url: "https://github.com/other/repo/pull/123" } });
+      expect(f.run()).toMatchObject({ ok: false, code: "PR_CHANGED_DURING_VERIFICATION" });
+      expect(f.calls.filter(call => call.startsWith("npm run verify"))).toHaveLength(1);
+    } finally { setActiveConfig(original); }
   });
   it("requires a refreshed matching base", () => {
     expect(fixture({ fetchStatus: 1 }).run()).toMatchObject({ ok: false, code: "BASE_FETCH_FAILED" });

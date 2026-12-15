@@ -6,25 +6,27 @@ import { normalizeConfig, setActiveConfig } from "../src/config.mjs";
 import { claimIssue, openState } from "../src/auto/state.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "../src/orca/delivery-ops.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
+import { gateFingerprint } from "../src/orca/verify-head.mjs";
 
 const T0 = 1_000_000;
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
 const BASE = "d".repeat(40);
+const GATE = { command: "make", args: ["check"] };
 
 describe("typed delivery operations", () => {
   let root: string; let state: string;
-  const cfg = (merge: boolean) => setActiveConfig(normalizeConfig({ repo: "o/r", stateDir: ".s", gate: { command: "make", args: ["check"] }, ...(merge ? { delivery: { mergeEnabled: true } } : {}) }, { repoRoot: root }));
+  const cfg = (merge: boolean, repo: string | null = "o/r", gate = GATE) => setActiveConfig(normalizeConfig({ ...(repo ? { repo } : {}), stateDir: ".s", gate, ...(merge ? { delivery: { mergeEnabled: true } } : {}) }, { repoRoot: root }));
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), "orca-ops-")); state = join(root, ".s"); cfg(true); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
-  const world = (o: { head?: string; state?: string; draft?: boolean; checks?: unknown; mergeOk?: boolean; afterMerge?: string; ghDown?: boolean; base?: string } = {}) => {
+  const world = (o: { head?: string; state?: string; draft?: boolean; checks?: unknown; mergeOk?: boolean; ghDown?: boolean; base?: string; repo?: string } = {}) => {
     const calls: string[][] = [];
     let merged = o.state === "MERGED";
     const exec = ((c: string, a: string[]) => {
       calls.push([c, ...a]);
       const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
-      if (c === "gh" && a[0] === "pr" && a[1] === "view") return o.ghDown ? { status: 1, stdout: "", stderr: "down" } : out({ number: 5, state: merged ? "MERGED" : (o.state ?? "OPEN"), isDraft: o.draft ?? false, baseRefName: "main", headRefName: "agent/issue-5", headRefOid: o.head ?? HEAD, url: "https://github.com/o/r/pull/5", mergeCommit: merged ? { oid: "c".repeat(40) } : null });
-      if (c === "gh" && a[0] === "api" && a[1] === "repos/o/r/git/ref/heads/main") return { status: 0, stdout: o.base ?? BASE, stderr: "" };
+      if (c === "gh" && a[0] === "pr" && a[1] === "view") return o.ghDown ? { status: 1, stdout: "", stderr: "down" } : out({ number: 5, state: merged ? "MERGED" : (o.state ?? "OPEN"), isDraft: o.draft ?? false, baseRefName: "main", headRefName: "agent/issue-5", headRefOid: o.head ?? HEAD, url: `https://github.com/${o.repo ?? "o/r"}/pull/5`, mergeCommit: merged ? { oid: "c".repeat(40) } : null });
+      if (c === "gh" && a[0] === "api" && a[1] === `repos/${(o.repo ?? "o/r").toLowerCase()}/git/ref/heads/main`) return { status: 0, stdout: o.base ?? BASE, stderr: "" };
       if (c === "gh" && a[0] === "pr" && a[1] === "checks") return o.checks === undefined ? out([{ name: "ci", bucket: "pass" }]) : out(o.checks);
       if (c === "gh" && a[0] === "pr" && a[1] === "merge") { if (o.mergeOk !== false) merged = true; return o.mergeOk === false ? { status: 1, stdout: "", stderr: "not mergeable" } : { status: 0, stdout: "", stderr: "" }; }
       if (c === "gh" && a[0] === "pr" && a[1] === "list") return out([]);
@@ -37,11 +39,42 @@ describe("typed delivery operations", () => {
     return { exec, calls };
   };
   const setup = () => { const db = openState(":memory:"); claimIssue(db, { issue: 5, owner: "o", runId: "r", now: T0 }); return db; };
+  const verify = (db: ReturnType<typeof openState>, head = HEAD) => recordVerification(db, {
+    issue: 5, pr: 5, head, repo: "o/r", base: BASE, gateHash: gateFingerprint(GATE), owner: "o", runId: "r", now: T0,
+  });
   const prep = (db: ReturnType<typeof openState>, head = HEAD) => {
-    recordVerification(db, { issue: 5, pr: 5, head, base: BASE, owner: "o", runId: "r", now: T0 });
+    verify(db, head);
     return reviewAuthorize({ db, issue: 5, owner: "o", runId: "r", pr: 5, head, verdict: "APPROVE", reviewerRef: "chat-1", now: T0 + 1 });
   };
   const merge = (db: ReturnType<typeof openState>, w: ReturnType<typeof world>, extra: Record<string, unknown> = {}) => guardedMerge({ repoRoot: root, stateDir: state, db, issue: 5, pr: 5, owner: "o", runId: "r", exec: w.exec, now: T0 + 2, ...extra });
+
+  it("persists exact PR and gate evidence from the verify-head CLI and accepts it for the unchanged PR", () => {
+    mkdirSync(state, { recursive: true });
+    const db = openState(join(state, "state.db"));
+    try {
+      claimIssue(db, { issue: 5, owner: "o", runId: "r", now: T0 });
+      const w = world({ repo: "O/R" });
+      const exec = (command: string, args: string[], cwd: string) => {
+        if (command === "git") {
+          if (args[0] === "worktree") return { status: 0, stdout: `worktree /wt/issue-5\nHEAD ${HEAD}\nbranch refs/heads/agent/issue-5\n`, stderr: "" };
+          if (args[0] === "branch") return { status: 0, stdout: "agent/issue-5", stderr: "" };
+          if (args[0] === "rev-parse") return { status: 0, stdout: args[1] === "HEAD" ? HEAD : BASE, stderr: "" };
+        }
+        if (command === "make") return { status: 0, stdout: "local gate output", stderr: "" };
+        return (w.exec as (c: string, a: string[], cwd: string) => { status: number; stdout: string; stderr: string })(command, args, cwd);
+      };
+      const args = ["verify-head", "--issue", "5", "--pr", "5", "--owner", "o", "--run", "r"];
+      expect(main(args, { repoRoot: root, exec, now: () => T0 })).toMatchObject({ code: 0 });
+      const row = db.prepare("SELECT * FROM delivery_receipts WHERE op = 'verify'").get()!;
+      expect(row).toMatchObject({ issue: 5, pr: 5, head: HEAD, state: "verified", owner: "o", run_id: "r", at: T0 });
+      expect(JSON.parse(String(row.payload))).toEqual({ repo: "o/r", base: BASE, gateHash: gateFingerprint(GATE), provenance: "verify-head/v1" });
+      reviewAuthorize({ db, issue: 5, owner: "o", runId: "r", pr: 5, head: HEAD, verdict: "APPROVE", reviewerRef: "chat-1", now: T0 + 1 });
+      const moved = world({ base: OTHER });
+      expect(merge(db, moved)).toMatchObject({ ok: false, code: "BASE_CHANGED_OR_UNREADABLE", verifiedBase: BASE });
+      expect(moved.calls.some((c) => c[2] === "merge")).toBe(false);
+      expect(merge(db, w)).toMatchObject({ ok: true });
+    } finally { db.close(); }
+  });
 
   it("mirrors a confirmed merge into the Orca board as completed, and never on a refused merge", () => {
     mkdirSync(state, { recursive: true });
@@ -85,7 +118,7 @@ describe("typed delivery operations", () => {
     expect(prep(db)).toMatchObject({ ok: true, recordedNotVerified: true });
     const r = merge(db, w);
     expect(r).toMatchObject({ ok: true, already: false, head: HEAD, mergeCommit: "c".repeat(40) });
-    expect(w.calls.find((c) => c[2] === "merge")).toEqual(["gh", "pr", "merge", "5", "--squash", "--match-head-commit", HEAD]);
+    expect(w.calls.find((c) => c[2] === "merge")).toEqual(["gh", "pr", "merge", "5", "--squash", "--match-head-commit", HEAD, "--repo", "github.com/o/r"]);
     const again = merge(db, w);
     expect(again).toMatchObject({ ok: true, already: true });
     expect(w.calls.filter((c) => c[2] === "merge")).toHaveLength(1);
@@ -98,7 +131,7 @@ describe("typed delivery operations", () => {
     cfg(true);
     expect(merge(db, w, { owner: "x" })).toMatchObject({ code: "LEASE_LOST" });
     expect(merge(db, w)).toMatchObject({ code: "HEAD_NOT_VERIFIED" });
-    recordVerification(db, { issue: 5, pr: 5, head: HEAD, owner: "o", runId: "r" });
+    verify(db);
     expect(merge(db, w)).toMatchObject({ code: "REVIEW_NOT_AUTHORIZED" });
     reviewAuthorize({ db, issue: 5, owner: "o", runId: "r", pr: 5, head: HEAD, verdict: "CHANGES_REQUESTED", reviewerRef: "c", now: T0 + 1 });
     expect(merge(db, w)).toMatchObject({ code: "REVIEW_NOT_AUTHORIZED" });
@@ -115,7 +148,7 @@ describe("typed delivery operations", () => {
     const db = setup(); prep(db);
     const w = world({ head: OTHER });
     expect(merge(db, w)).toMatchObject({ code: "HEAD_NOT_VERIFIED", head: OTHER });
-    recordVerification(db, { issue: 5, pr: 5, head: OTHER, owner: "o", runId: "r" });
+    verify(db, OTHER);
     expect(merge(db, w)).toMatchObject({ code: "REVIEW_NOT_AUTHORIZED", head: OTHER });
     expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
   });
@@ -136,6 +169,28 @@ describe("typed delivery operations", () => {
     const w = world();
     let clocks = 0;
     expect(merge(db, w, { now: () => ++clocks === 1 ? T0 + 2 : expiry })).toMatchObject({ code: "LEASE_LOST" });
+    expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
+  });
+
+  it("rejects a verification receipt from another repository even with the same PR, head and base", () => {
+    const db = setup(); prep(db);
+    // No configured repo: the observed GitHub repository must still match the receipt.
+    cfg(true, null);
+    const other = world({ repo: "other/r" });
+    expect(merge(db, other)).toMatchObject({ ok: false, code: "VERIFICATION_REPO_MISMATCH" });
+    expect(other.calls.some((c) => c[2] === "merge")).toBe(false);
+    expect(merge(db, world({ repo: "O/R" }))).toMatchObject({ ok: true });
+  });
+
+  it("does not infer missing repository or gate provenance from a legacy receipt", () => {
+    const db = setup(); prep(db);
+    db.prepare("UPDATE delivery_receipts SET payload = ? WHERE op = 'verify'").run(JSON.stringify({ base: BASE }));
+    const w = world();
+    expect(merge(db, w)).toMatchObject({ ok: false, code: "VERIFICATION_NOT_BOUND" });
+    expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
+    verify(db);
+    cfg(true, "o/r", { ...GATE, args: ["check", "different"] });
+    expect(merge(db, w)).toMatchObject({ ok: false, code: "VERIFICATION_GATE_CHANGED" });
     expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
   });
 

@@ -105,6 +105,17 @@ Checked Orca **1.4.302** with CLI help, `agent-context` (433 commands), `status 
 - **Wakes:** native worker mail wakes coordinators. A rendered lease-supervision timer only checks/renews the lease; it does not deliver worker mail, observe ChatGPT browser replies, or wake a coordinator turn. Orca Bots and automations can handle operator-configured event/schedule intake, but they do not supply the exact browser-review receipt or a deterministic lease-renewal wake. Do not add another mailbox poller.
 - **Merge:** the optional typed merge rechecks the current base against the verification receipt before requesting GitHub's head-matched merge. The base check is not atomic with GitHub's merge; native hosted review/queue UI does not supply this package's independent ChatGPT provenance, authority or lease. The standard fleet flow still verifies review itself; typed `review-authorize` remains an attestation, not independently verified evidence.
 
+## Verification receipt recheck (0.6.6, issue #24)
+
+On Orca **1.4.309**, CLI help (`worktree set`, `orchestration gate-create`, `automations watch-pr`),
+`agent-context --json` (437 commands), runtime capabilities, the bundled `orca-cli` and
+`orchestration` guides, and [upstream hosted review and CLI docs](https://github.com/stablyai/orca/tree/65664f0d64343b62d5a10459852587c4e475f772/docs/site/content/docs)
+show PR linking, check observation, hosted review and task decision gates, but no durable receipt for
+our configured local gate on an exact GitHub repository, PR, head and base. Keep that receipt in the
+thin guard over `gh`/Git observations; no native lifecycle state is duplicated. The gate fingerprint
+identifies the command and argument vector, not independent review or merge authority. Recheck on
+Orca upgrades. GitHub still matches only the head atomically when merging.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

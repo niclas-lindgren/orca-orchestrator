@@ -12,10 +12,12 @@ import { activeConfig } from "../config.mjs";
 import { getRun, isPaused } from "../auto/state.mjs";
 import { nextAction } from "./next-action.mjs";
 import { branchFor } from "../auto/worktrees.mjs";
-import { readPrBase } from "./verify-head.mjs";
+import { canonicalRepo, gateFingerprint, prRepository, readPrBase } from "./verify-head.mjs";
 
 const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8" });
 const SHA = /^[0-9a-f]{40}$/;
+const GATE_HASH = /^[0-9a-f]{64}$/;
+const VERIFY_PROVENANCE = "verify-head/v1";
 const STRATEGIES = { squash: "--squash", merge: "--merge", rebase: "--rebase" };
 
 function ensure(db) {
@@ -27,7 +29,9 @@ function ensure(db) {
 const receipt = (db, op, issue, pr, head) => { ensure(db); return db.prepare("SELECT * FROM delivery_receipts WHERE op = ? AND issue = ? AND pr = ? AND head = ?").get(op, issue, pr, head) ?? null; };
 function put(db, op, { issue, pr, head, state, owner, runId, payload, at }) {
   ensure(db);
-  db.prepare("INSERT INTO delivery_receipts(op,issue,pr,head,state,owner,run_id,payload,at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(op,issue,pr,head) DO UPDATE SET state = excluded.state, payload = excluded.payload, at = excluded.at")
+  // Reverification replaces the evidence, including who ran the replacement gate.
+  const custody = op === "verify" ? ", owner = excluded.owner, run_id = excluded.run_id" : "";
+  db.prepare(`INSERT INTO delivery_receipts(op,issue,pr,head,state,owner,run_id,payload,at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(op,issue,pr,head) DO UPDATE SET state = excluded.state, payload = excluded.payload, at = excluded.at${custody}`)
     .run(op, issue, pr, head, state, owner, runId, JSON.stringify(payload ?? {}), at);
 }
 const holds = (db, issue, owner, runId, now) => { const r = getRun(db, issue); return Boolean(r && r.owner === owner && r.run_id === runId && r.lease_expires_at !== null && r.lease_expires_at > now); };
@@ -52,9 +56,13 @@ export function preflightIssue({ repoRoot, stateDir, issue, db, exec = defaultEx
   return { ok: true, authorizes: false, issue, ready: checks.every((c) => c.ok), nextOperation: next.operation, checks };
 }
 
-/** Called by the verify-head command on success so a merge can prove the exact head was gate-verified. */
-export function recordVerification(db, { issue, pr, head, base, owner, runId, now = Date.now() }) {
-  put(db, "verify", { issue, pr, head, state: "verified", owner, runId, payload: { base: SHA.test(base ?? "") ? base : null }, at: now });
+/** Persist only complete evidence from a successful verify-head, never merge authority. */
+export function recordVerification(db, { issue, pr, repo, head, base, gateHash, owner, runId, now = Date.now() }) {
+  const slug = canonicalRepo(repo);
+  if (!slug || !Number.isSafeInteger(pr) || pr < 1 || !SHA.test(head ?? "") || !SHA.test(base ?? "") || !GATE_HASH.test(gateHash ?? "")) {
+    throw new Error("A verification receipt requires a GitHub repository, PR number, exact head and base, and gate fingerprint");
+  }
+  put(db, "verify", { issue, pr, head, state: "verified", owner, runId, payload: { repo: slug, base, gateHash, provenance: VERIFY_PROVENANCE }, at: now });
 }
 
 export function reviewAuthorize({ db, issue, owner, runId, pr, head, verdict, reviewerRef, now = Date.now() }) {
@@ -71,8 +79,8 @@ export function reviewAuthorize({ db, issue, owner, runId, pr, head, verdict, re
   return { ok: true, already: false, issue, pr, head, verdict, recordedNotVerified: true };
 }
 
-function checksPass(exec, repoRoot, pr) {
-  const r = exec("gh", ["pr", "checks", String(pr), "--required", "--json", "name,bucket"], repoRoot);
+function checksPass(exec, repoRoot, pr, target) {
+  const r = exec("gh", ["pr", "checks", String(pr), "--required", "--json", "name,bucket", "--repo", target], repoRoot);
   if (r.status !== 0 && !(r.stdout ?? "").trim()) return { ok: false, detail: "required checks unreadable" };
   let rows;
   try { rows = JSON.parse(r.stdout); } catch { return { ok: false, detail: "required checks unreadable" }; }
@@ -93,43 +101,54 @@ export function guardedMerge({ repoRoot, stateDir, db, issue, pr, owner, runId, 
   let remote = null;
   try { remote = view.status === 0 ? JSON.parse(view.stdout) : null; } catch { /* unreadable */ }
   if (!remote) return refuse("PR_UNREADABLE");
-  const prior0 = SHA.test(remote.headRefOid ?? "") ? receipt(db, "merge", issue, pr, remote.headRefOid) : null;
-  // A PR already merged by an earlier attempt is reconciled below even though it is no longer open.
-  if (!prior0 && (remote.number !== pr || remote.state !== "OPEN" || remote.isDraft !== false || remote.baseRefName !== activeConfig().defaultBranch || remote.headRefName !== branchFor(issue) || !SHA.test(remote.headRefOid ?? ""))) return refuse("PR_NOT_ELIGIBLE", "expected the issue's open, non-draft PR targeting the default branch");
+  const repo = prRepository(remote, pr);
+  if (!repo) return refuse("PR_UNREADABLE", "could not establish the exact PR's GitHub repository");
+  const config = activeConfig();
+  if (config.repo !== undefined && canonicalRepo(config.repo) !== repo) return refuse("PR_REPO_MISMATCH", "PR repository does not match repository configuration");
+  const target = `github.com/${repo}`;
   const head = remote.headRefOid;
-  // The expensive gate ran in `orca verify-head`; its receipt for this exact head is the proof.
+  const prior = SHA.test(head ?? "") ? receipt(db, "merge", issue, pr, head) : null;
+  // A PR already merged by an earlier attempt is reconciled below even though it is no longer open.
+  if (!prior && (remote.state !== "OPEN" || remote.isDraft !== false || remote.baseRefName !== config.defaultBranch || remote.headRefName !== branchFor(issue) || !SHA.test(head ?? ""))) return refuse("PR_NOT_ELIGIBLE", "expected the issue's open, non-draft PR targeting the default branch");
   const verified = receipt(db, "verify", issue, pr, head);
-  if (!prior0 && !verified) return refuse("HEAD_NOT_VERIFIED", "no verify-head receipt for the PR's current head; run `orca verify-head` on it", { head });
-  const prior = receipt(db, "merge", issue, pr, head);
-  const readPr = () => { const r = exec("gh", ["pr", "view", String(pr), "--json", "state,headRefOid,mergeCommit"], repoRoot); try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } };
-  if (prior?.state === "merged") return { ok: true, already: true, issue, pr, head, mergeCommit: JSON.parse(prior.payload).mergeCommit };
+  if (!prior && !verified) return refuse("HEAD_NOT_VERIFIED", "no verify-head receipt for the PR's current head; run `orca verify-head` on it", { head });
+  let proof;
+  try { proof = JSON.parse(verified?.payload ?? "null"); } catch { /* fail closed before any new merge */ }
+  if (proof?.repo && proof.repo !== repo) return refuse("VERIFICATION_REPO_MISMATCH", "verification belongs to a different GitHub repository; run verify-head on this PR", { head });
+  const priorPayload = prior ? JSON.parse(prior.payload) : null;
+  if (priorPayload?.repo && priorPayload.repo !== repo) return refuse("MERGE_REPO_MISMATCH", "prior merge receipt belongs to a different GitHub repository", { head });
+  const readPr = () => { const r = exec("gh", ["pr", "view", String(pr), "--json", "state,headRefOid,mergeCommit", "--repo", target], repoRoot); try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } };
+  if (prior?.state === "merged") return { ok: true, already: true, issue, pr, head, mergeCommit: priorPayload.mergeCommit };
   if (prior?.state === "attempted") {
     // An earlier attempt may have completed. Reconcile from GitHub instead of merging again blindly.
     const seen = readPr();
     if (seen?.state === "MERGED" && seen.headRefOid === head) {
-      put(db, "merge", { issue, pr, head, state: "merged", owner, runId, payload: { mergeCommit: seen.mergeCommit?.oid ?? null, reconciled: true }, at: clock() });
+      put(db, "merge", { issue, pr, head, state: "merged", owner, runId, payload: { repo, mergeCommit: seen.mergeCommit?.oid ?? null, reconciled: true }, at: clock() });
       return { ok: true, already: true, reconciled: true, issue, pr, head, mergeCommit: seen.mergeCommit?.oid ?? null };
     }
     if (!seen) return refuse("MERGE_AMBIGUOUS", "an earlier merge attempt is unresolved and GitHub is unreadable; inspect the PR before retrying");
   }
   const review = receipt(db, "review-authorize", issue, pr, head);
   if (!review || review.state !== "APPROVE") return refuse("REVIEW_NOT_AUTHORIZED", "no APPROVE review authorization is recorded for this exact head; any later commit needs a new review", { head });
-  const checks = checksPass(exec, repoRoot, pr);
-  if (!checks.ok) return refuse("CHECKS_NOT_PASSING", checks.detail);
-  let verifiedBase;
-  try { verifiedBase = JSON.parse(verified?.payload ?? "{}").base; } catch { /* fail closed */ }
+  const verifiedBase = proof?.base;
   if (!SHA.test(verifiedBase ?? "")) return refuse("BASE_NOT_VERIFIED", "no exact base in this verification receipt; run verify-head again", { head });
-  const base = readPrBase(exec, repoRoot, remote, pr);
+  if (verified?.state !== "verified" || proof?.repo !== repo || proof?.provenance !== VERIFY_PROVENANCE || !GATE_HASH.test(proof?.gateHash ?? "")) {
+    return refuse("VERIFICATION_NOT_BOUND", "verification lacks repository or gate provenance; run verify-head again", { head });
+  }
+  if (proof.gateHash !== gateFingerprint(config.gate)) return refuse("VERIFICATION_GATE_CHANGED", "configured gate no longer matches the receipt; run verify-head again", { head });
+  const checks = checksPass(exec, repoRoot, pr, target);
+  if (!checks.ok) return refuse("CHECKS_NOT_PASSING", checks.detail);
+  const base = readPrBase(exec, repoRoot, remote, repo);
   if (!base || base !== verifiedBase) return refuse("BASE_CHANGED_OR_UNREADABLE", "PR base changed or could not be confirmed; run verify-head again", { head, verifiedBase });
   // This is a pre-merge observation; GitHub's match flag is atomic for head only.
   const at = clock();
   if (!holds(db, issue, owner, runId, at)) return refuse("LEASE_LOST");
   if (isPaused(stateDir)) return refuse("PAUSED");
-  put(db, "merge", { issue, pr, head, state: "attempted", owner, runId, payload: { strategy, base }, at });
-  const merged = exec("gh", ["pr", "merge", String(pr), STRATEGIES[strategy], "--match-head-commit", head], repoRoot);
+  put(db, "merge", { issue, pr, head, state: "attempted", owner, runId, payload: { repo, strategy, base }, at });
+  const merged = exec("gh", ["pr", "merge", String(pr), STRATEGIES[strategy], "--match-head-commit", head, "--repo", target], repoRoot);
   const seen = readPr();
   if (seen?.state === "MERGED" && seen.headRefOid === head) {
-    put(db, "merge", { issue, pr, head, state: "merged", owner, runId, payload: { strategy, base, mergeCommit: seen.mergeCommit?.oid ?? null }, at: clock() });
+    put(db, "merge", { issue, pr, head, state: "merged", owner, runId, payload: { repo, strategy, base, mergeCommit: seen.mergeCommit?.oid ?? null }, at: clock() });
     return { ok: true, already: false, issue, pr, head, strategy, mergeCommit: seen.mergeCommit?.oid ?? null };
   }
   return refuse(merged.status === 0 ? "MERGE_UNCONFIRMED" : "MERGE_REFUSED", (merged.stderr ?? "").trim().slice(0, 300) || "GitHub did not confirm the merge; reconcile before retrying", { head });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.6 - 2026-12-15
+
+- Bind successful `verify-head` receipts to the GitHub repository, PR number, head and observed base, plus a fingerprint of the configured gate and verification provenance (#24). The opt-in typed merge rejects repository mismatches, base movement and changed gates; rerun `verify-head` if a legacy receipt lacks the new binding. A receipt is not merge authority, and GitHub still matches only the head atomically.
+
 ## 0.6.5 - 2026-12-14
 
 - Pin guarded starts to the local Orca runtime and exact native workspace identity. Use native workspace inventory to refuse open agents without dispatches, live/unverifiable terminals, incomplete inventory, and the wrong issue branch. Refuse to send or retry when dispatch liveness is unverifiable; use native request reconciliation after a lost launch acknowledgement and the native launch-time model catalog.

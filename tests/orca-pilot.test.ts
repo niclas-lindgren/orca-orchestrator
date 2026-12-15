@@ -9,6 +9,7 @@ import { openLearningDb, recordObservation, validateObservation } from "../src/l
 import { PACKAGE_VERSION, registerLearningRun } from "../src/learn/telemetry.mjs";
 import { admit } from "../src/orca/admission.mjs";
 import { recordVerification, reviewAuthorize } from "../src/orca/delivery-ops.mjs";
+import { gateFingerprint } from "../src/orca/verify-head.mjs";
 import { control } from "../src/orca/fleet-control.mjs";
 import { pilotReport } from "../src/orca/pilot-report.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
@@ -67,7 +68,7 @@ describe("pilot report", () => {
       claimIssue(db, { issue: 1, owner: "a", runId: "r1", now: 10 });
       adoptRun(db, { issue: 1, owner: "b", runId: "r2", fromRunId: "r1", now: 10 + 31 * 60_000 });
       acquireResource(db, { resource: "review-browser", issue: 1, owner: "b", runId: "r2", host: "h", operation: "x", now: 10 + 31 * 60_000 + 1 });
-      recordVerification(db, { issue: 1, pr: 1, head: "a".repeat(40), owner: "b", runId: "r2" });
+      recordVerification(db, { issue: 1, pr: 1, repo, head: "a".repeat(40), base: "b".repeat(40), gateHash: gateFingerprint({ command: "make", args: ["check"] }), owner: "b", runId: "r2" });
     } finally { db.close(); }
     control({ stateDir: state, action: "pause", expectRevision: 0, by: "op" });
     let r = report();
