@@ -140,11 +140,13 @@ export function guardedMerge({ repoRoot, stateDir, db, issue, pr, owner, runId, 
   if (!checks.ok) return refuse("CHECKS_NOT_PASSING", checks.detail);
   const base = readPrBase(exec, repoRoot, remote, repo);
   if (!base || base !== verifiedBase) return refuse("BASE_CHANGED_OR_UNREADABLE", "PR base changed or could not be confirmed; run verify-head again", { head, verifiedBase });
-  // This is a pre-merge observation; GitHub's match flag is atomic for head only.
+  const paused = isPaused(stateDir);
   const at = clock();
   if (!holds(db, issue, owner, runId, at)) return refuse("LEASE_LOST");
-  if (isPaused(stateDir)) return refuse("PAUSED");
+  if (paused) return refuse("PAUSED");
   put(db, "merge", { issue, pr, head, state: "attempted", owner, runId, payload: { repo, strategy, base }, at });
+  // Keep the durable intent on custody loss; GitHub atomically matches only the head, not the base or lease.
+  if (!holds(db, issue, owner, runId, clock())) return refuse("LEASE_LOST");
   const merged = exec("gh", ["pr", "merge", String(pr), STRATEGIES[strategy], "--match-head-commit", head, "--repo", target], repoRoot);
   const seen = readPr();
   if (seen?.state === "MERGED" && seen.headRefOid === head) {

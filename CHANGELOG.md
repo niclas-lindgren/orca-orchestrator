@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.7 - 2026-12-15
+
+- Recheck issue lease custody with a fresh clock immediately before recording merge intent and again before calling GitHub (#24). Refuse with `LEASE_LOST` without sending a merge request when either check fails; preserve any intent already recorded for reconciliation.
+
 ## 0.6.6 - 2026-12-15
 
 - Bind successful `verify-head` receipts to the GitHub repository, PR number, head and observed base, plus a fingerprint of the configured gate and verification provenance (#24). The opt-in typed merge rejects repository mismatches, base movement and changed gates; rerun `verify-head` if a legacy receipt lacks the new binding. A receipt is not merge authority, and GitHub still matches only the head atomically.
