@@ -134,6 +134,19 @@ including confirmation and cleanup. This is not atomic with the native action; a
 submitted may still have taken effect. On loss, preserve the durable Send intent or return the
 observed Delete evidence; do not attempt further browser calls or blind retries. Recheck on upgrade.
 
+## Gate and install custody recheck (0.6.9, issue #28)
+
+On Orca **1.4.309**, CLI/worktree/terminal/orchestration help, `agent-context`, `status --json`,
+the installed skill inventory and full bundled `orca-cli` and `orchestration` guides were checked
+against [upstream CLI and worktree docs and skills](https://github.com/stablyai/orca/tree/6983f84fe27d659e6e95f02f9cb515cf9914dad1).
+Native worktree setup policy and terminal/dispatch evidence remain native. A native decision gate
+blocks a Task on a question; it is not a lease-bound concurrency slot for a shell command. Neither
+native setup nor terminal admission exposes a grant joining a dependency install or verification
+process to the repository issue lease. The skills therefore use the existing, non-blocking guard
+slots across worktrees sharing a state store. These are cooperative pre/post checks, not atomic with
+process execution, and they do not stop processes or coordinate separate state stores. No new guard
+or scheduler is needed. Recheck on Orca upgrades.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

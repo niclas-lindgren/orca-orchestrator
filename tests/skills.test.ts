@@ -332,6 +332,36 @@ describe("orca-fleet delegated review", () => {
   });
 });
 
+describe("orca-fleet expensive resource grants", () => {
+  const ref = (name: string) => readFileSync(join(root, "skills", "orca-fleet", "references", `${name}.md`), "utf8");
+
+  it("routes bootstrap, worker repairs, resume and both coordinator verification paths through one grant procedure", () => {
+    const section = "worker-environment.md#fenced-gate-and-install-grants";
+    expect(fleet).toMatch(/fenced grant procedure.*before `worktree create`/);
+    expect(fleet).toMatch(/every Task spec and continuation for dependency bootstrap and the full gate, including repair runs/);
+    expect(fleet).toMatch(/GUARD orca verify-head[^\n]+under `gate:full`[^\n]+confirm release after exit/);
+    expect(ref("delegated-review")).toMatch(/Release the browser grant before repairing[^\n]+dependency install and the full configured gate/);
+    expect(ref("delegated-review")).toMatch(/`verify-head` under `gate:full`[^\n]+post-check and confirmed release/);
+    expect(ref("resuming-workers")).toMatch(/before creation[^\n]+operation is proven stopped/);
+    for (const name of ["delegated-review", "resuming-workers", "worker-continuation"]) expect(ref(name)).toContain(section);
+  });
+
+  it("requires exact fenced calls, rejects stale evidence and never frees ambiguous work on timeout", () => {
+    const protocol = ref("worker-environment");
+    expect(protocol).toContain("same keys across all issues, worktrees and coordinators sharing this repository's guard state");
+    expect(protocol).toContain("`gate:full` for full verification and `install:deps` for dependency installation");
+    const identity = "--resource RESOURCE --issue ISSUE --owner OWNER --run RUN_ID";
+    expect(protocol).toContain(`resource-acquire ${identity} --host HOST --operation OPERATION [--dispatch DISPATCH_ID]`);
+    for (const command of ["resource-check", "resource-release"]) expect(protocol).toContain(`${command} ${identity} --token TOKEN`);
+    expect(protocol).toMatch(/immediately before starting the command, and again after it exits/);
+    expect(protocol).toMatch(/do not use a result or persisted receipt after failed post-check or unresolved release/);
+    expect(protocol).toMatch(/RESOURCE_HELD[^\n]+do not start or retry in a loop/);
+    expect(protocol).toMatch(/Silence, timeout, disconnection[^\n]+does not prove the expensive process stopped/);
+    expect(protocol).toMatch(/resource-adopt[^\n]+new tokens[^\n]+not proof the old operations stopped/);
+    expect(protocol).toMatch(/resource-reclaim[^\n]+proof the holder is gone \*\*and\*\* its operation and helpers stopped/);
+  });
+});
+
 describe("orca-fleet single-issue safety", () => {
   it("fails preflight before claim when native Orca, adapter, browser or GitHub is unavailable", () => {
     expect(fleet).toMatch(/Fail closed before claiming anything/);

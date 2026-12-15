@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.9 - 2026-12-15
+
+- Use the existing fenced `install:deps` and `gate:full` grants for fleet dependency setup, worker gates and coordinator exact-head verification (#28). Refused or lost grants block the operation; recover custody with confirmed process stop rather than timeout or blind retry.
+
 ## 0.6.8 - 2026-12-15
 
 - Recheck the exact live `review-browser` grant before every browser step in guarded `review-send` and `review-delete` (#28). Stop on lost custody without retrying or cleaning up the browser; retain the durable Send intent or report the observed Delete evidence for reconciliation by the live holder. Native page and URL protections are unchanged.
