@@ -105,6 +105,16 @@ Checked Orca **1.4.302** with CLI help, `agent-context` (433 commands), `status 
 - **Wakes:** native worker mail wakes coordinators. A rendered lease-supervision timer only checks/renews the lease; it does not deliver worker mail, observe ChatGPT browser replies, or wake a coordinator turn. Orca Bots and automations can handle operator-configured event/schedule intake, but they do not supply the exact browser-review receipt or a deterministic lease-renewal wake. Do not add another mailbox poller.
 - **Merge:** the optional typed merge rechecks the current base against the verification receipt before requesting GitHub's head-matched merge. The base check is not atomic with GitHub's merge; native hosted review/queue UI does not supply this package's independent ChatGPT provenance, authority or lease. The standard fleet flow still verifies review itself; typed `review-authorize` remains an attestation, not independently verified evidence.
 
+## Launch evidence recheck (issue #29)
+
+On Orca **1.4.309**, the concise `worker-list` output omits its cursor on the last page;
+`worker-list --full` exposes explicit pagination (`page.hasMore`, `page.nextCursor`, `page.total`),
+worker projection liveness and the Dispatch's Run id. `launch-check` uses these native fields,
+blocks on incomplete evidence, and checks `task-list --run` before recommending retry, even for a
+single failed Dispatch. Dispatch exit does not establish Task status. `worktree ps` still supplies
+local occupancy evidence. No native start operation joins both inventories with the repository's issue
+lease; the guard remains read-only and is not a reservation. Recheck on Orca upgrades.
+
 ## Verification receipt recheck (0.6.6, issue #24)
 
 On Orca **1.4.309**, CLI help (`worktree set`, `orchestration gate-create`, `automations watch-pr`),
