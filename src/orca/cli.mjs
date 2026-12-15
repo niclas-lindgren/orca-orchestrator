@@ -405,7 +405,7 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       };
       const receipt = verifyHead({ repoRoot, issue, pr: parsed.pr, exec, ownsLease });
       // Durable proof for the guarded merge; a storage failure never changes the verification result.
-      if (receipt.ok) { try { recordVerification(db, { issue, pr: parsed.pr, head: receipt.head, base: receipt.base, owner, runId, now: now() }); } catch { /* evidence only */ } }
+      if (receipt.ok) { try { recordVerification(db, { ...receipt, owner, runId, now: now() }); } catch { /* evidence only */ } }
       // Evidence for humans only: show review stage and the linked PR on the Orca board; never affects the verdict.
       const workspaceMark = receipt.ok ? markWorkspace({ repoRoot, issue, status: STATUS.inReview, pr: parsed.pr, exec, stillHolds: ownsLease }) : undefined;
       return { code: receipt.ok ? 0 : 1, result: workspaceMark ? { ...receipt, workspaceMark } : receipt };
