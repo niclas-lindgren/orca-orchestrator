@@ -116,6 +116,11 @@ thin guard over `gh`/Git observations; no native lifecycle state is duplicated. 
 identifies the command and argument vector, not independent review or merge authority. Recheck on
 Orca upgrades. GitHub still matches only the head atomically when merging.
 
+The merge custody recheck (0.6.7, issue #24) found no native command in Orca **1.4.309** that
+fences a GitHub merge against this package's repository lease. The guard re-reads custody with a
+fresh clock before recording intent and again before invoking `gh pr merge`. This narrows the
+window locally; GitHub does not check the lease atomically with the merge. Recheck on Orca upgrades.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

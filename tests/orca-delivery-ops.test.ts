@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeConfig, setActiveConfig } from "../src/config.mjs";
-import { claimIssue, openState } from "../src/auto/state.mjs";
+import { adoptRun, claimIssue, handoverRun, openState } from "../src/auto/state.mjs";
 import { guardedMerge, preflightIssue, recordVerification, reviewAuthorize } from "../src/orca/delivery-ops.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { gateFingerprint } from "../src/orca/verify-head.mjs";
@@ -19,14 +19,17 @@ describe("typed delivery operations", () => {
   const cfg = (merge: boolean, repo: string | null = "o/r", gate = GATE) => setActiveConfig(normalizeConfig({ ...(repo ? { repo } : {}), stateDir: ".s", gate, ...(merge ? { delivery: { mergeEnabled: true } } : {}) }, { repoRoot: root }));
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), "orca-ops-")); state = join(root, ".s"); cfg(true); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
-  const world = (o: { head?: string; state?: string; draft?: boolean; checks?: unknown; mergeOk?: boolean; ghDown?: boolean; base?: string; repo?: string } = {}) => {
+  const world = (o: { head?: string; state?: string; draft?: boolean; checks?: unknown; mergeOk?: boolean; ghDown?: boolean; base?: string; repo?: string; onBaseRead?: () => void } = {}) => {
     const calls: string[][] = [];
     let merged = o.state === "MERGED";
     const exec = ((c: string, a: string[]) => {
       calls.push([c, ...a]);
       const out = (v: unknown) => ({ status: 0, stdout: JSON.stringify(v), stderr: "" });
       if (c === "gh" && a[0] === "pr" && a[1] === "view") return o.ghDown ? { status: 1, stdout: "", stderr: "down" } : out({ number: 5, state: merged ? "MERGED" : (o.state ?? "OPEN"), isDraft: o.draft ?? false, baseRefName: "main", headRefName: "agent/issue-5", headRefOid: o.head ?? HEAD, url: `https://github.com/${o.repo ?? "o/r"}/pull/5`, mergeCommit: merged ? { oid: "c".repeat(40) } : null });
-      if (c === "gh" && a[0] === "api" && a[1] === `repos/${(o.repo ?? "o/r").toLowerCase()}/git/ref/heads/main`) return { status: 0, stdout: o.base ?? BASE, stderr: "" };
+      if (c === "gh" && a[0] === "api" && a[1] === `repos/${(o.repo ?? "o/r").toLowerCase()}/git/ref/heads/main`) {
+        o.onBaseRead?.();
+        return { status: 0, stdout: o.base ?? BASE, stderr: "" };
+      }
       if (c === "gh" && a[0] === "pr" && a[1] === "checks") return o.checks === undefined ? out([{ name: "ci", bucket: "pass" }]) : out(o.checks);
       if (c === "gh" && a[0] === "pr" && a[1] === "merge") { if (o.mergeOk !== false) merged = true; return o.mergeOk === false ? { status: 1, stdout: "", stderr: "not mergeable" } : { status: 0, stdout: "", stderr: "" }; }
       if (c === "gh" && a[0] === "pr" && a[1] === "list") return out([]);
@@ -165,10 +168,38 @@ describe("typed delivery operations", () => {
       expect(merge(db, moved)).toMatchObject({ code: "BASE_CHANGED_OR_UNREADABLE", verifiedBase: BASE });
       expect(moved.calls.some((c) => c[2] === "merge")).toBe(false);
     }
-    const expiry = db.prepare("SELECT lease_expires_at FROM runs WHERE issue = 5").get()!.lease_expires_at;
+  });
+
+  it("refuses without an intent or merge when the lease expires during external reads", () => {
+    const db = setup(); prep(db);
+    const expiry = db.prepare("SELECT lease_expires_at FROM runs WHERE issue = 5").get()!.lease_expires_at as number;
+    let now = T0 + 2;
+    const w = world({ onBaseRead: () => { now = expiry; } });
+    expect(merge(db, w, { now: () => now })).toMatchObject({ ok: false, code: "LEASE_LOST" });
+    expect(db.prepare("SELECT * FROM delivery_receipts WHERE op = 'merge'").get()).toBeUndefined();
+    expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
+  });
+
+  it("refuses without an intent or merge when a successor adopts during external reads", () => {
+    const db = setup(); prep(db);
+    const now = T0 + 2;
+    const w = world({ onBaseRead: () => {
+      expect(handoverRun(db, { issue: 5, owner: "o", runId: "r", now })).toMatchObject({ ok: true });
+      expect(adoptRun(db, { issue: 5, owner: "successor", runId: "r2", fromRunId: "r", now })).toMatchObject({ ok: true });
+    } });
+    expect(merge(db, w, { now: () => now })).toMatchObject({ ok: false, code: "LEASE_LOST" });
+    expect(db.prepare("SELECT * FROM delivery_receipts WHERE op = 'merge'").get()).toBeUndefined();
+    expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
+  });
+
+  it("keeps the intent but never calls merge when the lease expires after recording it", () => {
+    const db = setup(); prep(db);
+    const expiry = db.prepare("SELECT lease_expires_at FROM runs WHERE issue = 5").get()!.lease_expires_at as number;
+    const intent = db.prepare("SELECT * FROM delivery_receipts WHERE op = 'merge'");
     const w = world();
-    let clocks = 0;
-    expect(merge(db, w, { now: () => ++clocks === 1 ? T0 + 2 : expiry })).toMatchObject({ code: "LEASE_LOST" });
+    // Let the lease lapse only once the intent is persisted, independent of the number of clock reads.
+    expect(merge(db, w, { now: () => intent.get() ? expiry : T0 + 2 })).toMatchObject({ ok: false, code: "LEASE_LOST" });
+    expect(intent.get()).toMatchObject({ issue: 5, pr: 5, head: HEAD, state: "attempted", owner: "o", run_id: "r", at: T0 + 2 });
     expect(w.calls.some((c) => c[2] === "merge")).toBe(false);
   });
 
