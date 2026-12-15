@@ -6,7 +6,6 @@
 // raw `agent launch`) piles several agents into one worktree where they overwrite each other.
 import { spawnSync } from "node:child_process";
 import { branchFor, resolveIssueWorktree, worktreeKey } from "../auto/worktrees.mjs";
-import { nativeNext, workspaceOf } from "./workers.mjs";
 import { workspaceOccupancy } from "./workspace-occupancy.mjs";
 import { NATIVE_CALL_TIMEOUT_MS } from "./workspace-mark.mjs";
 
@@ -23,51 +22,88 @@ const LOCAL = "--environment local";
 const UNBIND = ["ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_WORKSPACE_ID", "ORCA_AGENT_PANE", "ORCA_AGENT_LAUNCH", "ORCA_AGENT_LAUNCH_TOKEN"];
 const orcaBin = () => process.env.ORCA_CLI_COMMAND || "orca";
 
+const token = (value) => typeof value === "string" && /^[^\s\u0000]+$/.test(value);
+
+function nativeRead(exec, repoRoot, args) {
+  const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args, "--environment", "local", "--json"], repoRoot);
+  try {
+    const parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
+    if (parsed?.ok === true) return { result: parsed.result };
+  } catch { /* Unreadable native evidence is not proof of absence. */ }
+  return { error: (r.stderr || r.stdout || "native read failed").trim().slice(0, 300) };
+}
+
+function workerPath(worker) {
+  const id = worker?.projection?.workspace?.id ?? worker?.resource?.worktreeId;
+  // Reject ambiguous or pathless identities before worktreeKey can normalize them.
+  if (typeof id !== "string" || id.includes("\0")) return null;
+  const match = /^(?:(?:id:)?[^:/\s]+::|path:)?(\/.*)$/s.exec(id);
+  return match && !match[1].includes("::") && match[1] === match[1].trimEnd() ? worktreeKey(match[1]) : null;
+}
+
 function listAllWorkers(exec, repoRoot) {
   const workers = [];
+  const seenCursors = new Set();
+  const seenDispatches = new Set();
   let cursor = null;
+  let expectedTotal;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const args = ["orchestration", "worker-list", "--environment", "local", "--include-remote", "--limit", "100", ...(cursor ? ["--cursor", cursor] : []), "--json"];
-    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args], repoRoot);
-    let parsed;
-    try {
-      parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
-    } catch {
-      parsed = null;
+    // Orca 1.4.309's concise view omits the cursor on the last page, so use
+    // --full for explicit pagination evidence and the dispatch's Run identity.
+    const read = nativeRead(exec, repoRoot, ["orchestration", "worker-list", "--include-remote", "--limit", "100", "--full", ...(cursor === null ? [] : ["--cursor", cursor])]);
+    if (read.error !== undefined) return { ok: false, error: read.error };
+    const result = read.result;
+    if (result?.scope?.source !== "all") return { ok: false, error: "worker-list did not report all-Run scope" };
+    if (!Array.isArray(result.workers)) return { ok: false, error: "worker-list did not return a workers array" };
+    if (result.partialHostErrors !== undefined && (!Array.isArray(result.partialHostErrors) || result.partialHostErrors.length)) {
+      return { ok: false, error: "worker-list reported incomplete host evidence" };
     }
-    if (!parsed?.ok) return { ok: false, error: (r.stderr || r.stdout || "worker-list failed").trim().slice(0, 300) };
-    if (parsed.result?.scope?.source !== "all") return { ok: false, error: `worker-list reported scope "${parsed.result?.scope?.source ?? "unknown"}", not every Run; a worker in another Run could be hidden` };
-    workers.push(...(parsed.result?.workers ?? []));
-    cursor = parsed.result?.nextCursor ?? null;
-    if (!cursor) return { ok: true, workers };
+    const { hasMore, nextCursor, total } = result.page ?? {};
+    expectedTotal ??= total;
+    const observed = workers.length + result.workers.length;
+    if (!Number.isSafeInteger(total) || total < 0 || total !== expectedTotal || typeof hasMore !== "boolean" ||
+        (hasMore ? !token(nextCursor) || seenCursors.has(nextCursor) || !result.workers.length || observed >= total
+          : nextCursor !== null || observed !== total)) {
+      return { ok: false, error: "worker-list returned incomplete or inconsistent pagination evidence" };
+    }
+    for (const worker of result.workers) {
+      const path = workerPath(worker);
+      if (!path) return { ok: false, error: "worker-list returned a worker without a resolvable workspace identity" };
+      const liveness = worker.projection?.liveness?.verdict;
+      if (!["live", "exited", "unverifiable"].includes(liveness)) return { ok: false, error: "worker-list returned a worker without recognized liveness" };
+      if (!token(worker.dispatchId) || !token(worker.taskId) || !token(worker.runId) || seenDispatches.has(worker.dispatchId)) {
+        return { ok: false, error: "worker-list returned a missing or repeated worker identity" };
+      }
+      seenDispatches.add(worker.dispatchId);
+      workers.push({ worker, path, liveness });
+    }
+    if (!hasMore) return { ok: true, workers };
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
   }
-  // An unread page could hold the live worker: never treat a partial list as proof of absence.
   return { ok: false, error: `worker-list has more than ${MAX_PAGES} pages; cannot prove the worktree is free` };
 }
 
-// Native Task status is the authority on whether a Task is finished: a Task the coordinator closed
-// as `completed` (for example a superseded duplicate whose worker failed) must not count as open just
-// because its last dispatch did not end in `succeeded`. Unreadable evidence returns an empty set, so
-// the check stays conservative and keeps counting the Task as unfinished.
-function completedTaskIds(exec, repoRoot) {
-  const run = (args) => {
-    const r = exec("env", [...UNBIND.flatMap((name) => ["-u", name]), orcaBin(), ...args, "--environment", "local"], repoRoot);
-    try {
-      const parsed = r.status === 0 ? JSON.parse(r.stdout) : null;
-      return parsed?.ok ? parsed.result : null;
-    } catch {
-      return null;
-    }
-  };
-  const done = new Set();
-  const runs = run(["orchestration", "run-list", "--json"])?.runs;
-  if (!Array.isArray(runs)) return done;
-  for (const entry of runs) {
-    const tasks = run(["orchestration", "task-list", "--run", entry.id, "--json"])?.tasks;
-    if (!Array.isArray(tasks)) continue;
-    for (const task of tasks) if (task?.id && task.status === "completed") done.add(task.id);
+// Task status and dispatch liveness are separate native facts. Before advising
+// a retry, look up the Task in its own Run, even for a single dead dispatch.
+function observedTaskStatuses(exec, repoRoot, workers) {
+  const tasksByRun = new Map();
+  for (const { runId } of workers) {
+    if (tasksByRun.has(runId)) continue;
+    const { result } = nativeRead(exec, repoRoot, ["orchestration", "task-list", "--run", runId]);
+    tasksByRun.set(runId, result?.runId === runId && Array.isArray(result.tasks) ? result.tasks : []);
   }
-  return done;
+  return new Map(workers.map(({ runId, taskId }) => {
+    const matches = tasksByRun.get(runId).filter((task) => task?.id === taskId);
+    return [taskId, matches.length === 1 ? matches[0].status : null];
+  }));
+}
+
+function nativeNext(worker) {
+  const argv = worker.projection?.nextAction?.argv;
+  if (!Array.isArray(argv) || !argv.length || !argv.every((arg) => typeof arg === "string")) return null;
+  const args = argv[0] === "orca" ? argv.slice(1) : argv;
+  return [orcaBin(), ...args].map((arg) => /^[\w./:@=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 }
 
 /**
@@ -92,11 +128,10 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
   // 2. Read every worker in this checkout. Unreadable evidence blocks: absence is never assumed.
   const listed = listAllWorkers(exec, repoRoot);
   if (!listed.ok) return block("UNRELIABLE", `Orca worker list could not be read completely: ${listed.error}`, { worktree: path });
-  // Only an explicit `liveness: exited` proves exit. A missing or unknown value is never read as dead,
-  // so a "failed" row without liveness cannot unlock a relaunch.
-  const here = listed.workers.filter((worker) => worktreeKey(workspaceOf(worker)) === path).map((worker) => ({
-    dispatchId: worker.dispatchId, taskId: worker.taskId ?? null, state: worker.state ?? null,
-    liveness: worker.liveness ?? null, class: String(worker.liveness ?? "").toLowerCase() === "exited" ? "dead" : "possibly-running",
+  const matching = listed.workers.filter((entry) => entry.path === path);
+  const here = matching.map(({ worker, liveness }) => ({
+    dispatchId: worker.dispatchId, taskId: worker.taskId, state: worker.workerState ?? null,
+    liveness, class: liveness === "exited" ? "dead" : "possibly-running",
     terminalState: worker.terminalState ?? null, next: nativeNext(worker),
   }));
 
@@ -118,13 +153,16 @@ export function launchCheck({ repoRoot, issue, worktree, db, exec = defaultExec 
   // finished worker legitimately opens a follow-up Task after it), so only unfinished Tasks count.
   const taskIds = [...new Set(here.map((worker) => worker.taskId).filter(Boolean))];
   const unfinished = taskIds.filter((id) => !here.some((worker) => worker.taskId === id && worker.state === "succeeded"));
-  const completed = unfinished.length > 1 ? completedTaskIds(exec, repoRoot) : new Set();
-  const open = unfinished.filter((id) => !completed.has(id));
+  const statuses = observedTaskStatuses(exec, repoRoot, matching.map(({ worker }) => worker).filter((worker) => unfinished.includes(worker.taskId)));
+  const open = unfinished.filter((id) => statuses.get(id) !== "completed");
   if (open.length > 1) {
     return block("DUPLICATE_TASKS", `this worktree has ${open.length} unfinished Tasks (${open.join(", ")}); an issue has exactly one open Task. Never create another.`, { worktree: path, tasks: open, workers: here });
   }
   if (taskIds.length > 0 && open.length === 0) {
-    return block("TASK_COMPLETED", "every Task here already succeeded; do not retry one as a failed start. Review its handoff, or use a native follow-up (`send`) for justified repairs.", { worktree: path, tasks: taskIds, workers: here });
+    return block("TASK_COMPLETED", "every Task here is finished; do not retry one as a failed start. Review its handoff, or use a native follow-up (`send`) for justified repairs.", { worktree: path, tasks: taskIds, workers: here });
+  }
+  if (open.length === 1 && !["pending", "ready", "dispatched", "failed", "blocked"].includes(statuses.get(open[0]))) {
+    return block("UNRELIABLE", "Orca did not establish the native Task status; do not retry based on dispatch status alone", { worktree: path, tasks: open, workers: here });
   }
 
   // 5. A settled dispatch does not prove the checkout is empty. Check for any

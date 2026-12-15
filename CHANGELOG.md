@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.10 - 2026-12-15
+
+- Make `launch-check` block on malformed worker inventories, incomplete paging, or missing liveness, and refuse retry when native Task status is completed or unproven, even for a single failed dispatch (#29).
+
 ## 0.6.9 - 2026-12-15
 
 - Use the existing fenced `install:deps` and `gate:full` grants for fleet dependency setup, worker gates and coordinator exact-head verification (#28). Refused or lost grants block the operation; recover custody with confirmed process stop rather than timeout or blind retry.
