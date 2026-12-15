@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeConfig, setActiveConfig } from "../src/config.mjs";
-import { openLearningDb, recordObservation, runLearn, validateObservation } from "../src/learn/cli.mjs";
+import { learningProposals, openLearningDb, recordObservation, runLearn, validateObservation } from "../src/learn/cli.mjs";
 import { createImprovementPacket, validatePacketId } from "../src/learn/packet.mjs";
 
 let root: string;
@@ -66,6 +66,29 @@ describe("aggregate learning packet", () => {
       });
       expect(createImprovementPacket(db, "example/other", "review:repeated-guard-failure"))
         .toMatchObject({ ok: false, code: "INSUFFICIENT_EVIDENCE", occurrences: 1 });
+    } finally { db.close(); }
+  });
+
+  it("uses the same eligible dispositions and severities for proposals and packets", () => {
+    const db = openLearningDb(root);
+    try {
+      const id = "tool:mixed";
+      const samples = [["confirmed", "P2"], ["fixed", "P3"], ["open", "P3"], ["downgraded", "P3"],
+        [undefined, "P3"], ["unspecified", "P3"], ["disputed", "P1"], ["retracted", "P1"]];
+      for (const [i, [disposition, severity]] of samples.entries()) {
+        const observation = validateObservation({ runId: `run-${i}`, issue: i + 1, outcome: "failed", findings: [
+          { category: "tool", key: "mixed", severity, disposition },
+          ...(i < 3 ? [{ category: "tool", key: "disputed-only", severity: "P1", disposition: "disputed" }] : []),
+        ] }).observation;
+        expect(recordObservation(db, source, observation).ok).toBe(true);
+      }
+      const proposals = learningProposals(db, source).proposals;
+      const evidence = { occurrences: 6, affectedIssues: 6, highestSeverity: "P2", reviewerClaims: 2, confirmedFindings: 1 };
+      expect(proposals).toMatchObject([{ id, evidence }]);
+      expect(createImprovementPacket(db, source, id)).toMatchObject({ ok: true, evidence });
+      expect(createImprovementPacket(db, source, "tool:disputed-only")).toMatchObject({ ok: false, occurrences: 0, required: 3 });
+      expect(learningProposals(db, source, { minOccurrences: 7 }).proposals).toEqual([]);
+      expect(createImprovementPacket(db, source, id, { minOccurrences: 7 })).toMatchObject({ ok: false, occurrences: 6, required: 7 });
     } finally { db.close(); }
   });
 

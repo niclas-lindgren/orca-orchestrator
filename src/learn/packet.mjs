@@ -1,6 +1,7 @@
 // Read-only, aggregate-only handoff from a repository-local learning ledger.
 // Never include raw comments, issues, commit IDs, logs, or prompts in a public PR.
 import { createHash } from "node:crypto";
+import { eligibleFindingSource } from "./storage.mjs";
 
 const ID = /^(review|qa|workflow|tool|security):([a-z0-9][a-z0-9._:/-]{0,95})$/;
 const MAX_OCCURRENCES = 100;
@@ -28,10 +29,8 @@ export function createImprovementPacket(db, repo, proposalId, { minOccurrences =
     return { ok: false, code: "INVALID_ARGS", error: "invalid proposal id or minOccurrences (2..100)" };
   const [, category, key] = parts;
   const rows = db.prepare(
-    "SELECT o.issue, o.run_id, o.head_sha, o.outcome, f.severity " +
-    "FROM findings f INNER JOIN observations o " +
-    "ON o.repo = f.repo AND o.run_id = f.run_id " +
-    "WHERE f.repo = ? AND f.category = ? AND f.key = ? AND f.disposition != 'retracted' " +
+    "SELECT o.issue, o.run_id, o.head_sha, o.outcome, f.severity, f.disposition " +
+    eligibleFindingSource + " AND f.category = ? AND f.key = ? " +
     "ORDER BY o.run_id, o.issue"
   ).all(repo, category, key);
   if (rows.length < minOccurrences)
@@ -51,6 +50,8 @@ export function createImprovementPacket(db, repo, proposalId, { minOccurrences =
       occurrences: rows.length,
       affectedIssues: issues.size,
       highestSeverity: "P" + rank,
+      reviewerClaims: rows.filter((r) => r.disposition === "unspecified").length,
+      confirmedFindings: rows.filter((r) => r.disposition === "confirmed").length,
       fingerprintSha256: sourceDigest,
     },
     hypothesis: "Recurring " + category + " finding " + key +

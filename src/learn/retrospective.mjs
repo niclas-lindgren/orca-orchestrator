@@ -6,6 +6,7 @@ import { resolve, join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { activeConfig, repoSlug } from "../config.mjs";
 import { validateObservation, openLearningDb, recordObservation, learningReport, learningProposals } from "./cli.mjs";
+import { insertObservationFindings } from "./storage.mjs";
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 const object = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -17,6 +18,23 @@ const SUBJECTS = ["went-well", "went-wrong", "avoidable-call", "incorrect-assump
 const DISPOSITIONS = ["confirmed", "fixed", "open", "disputed", "retracted"];
 const VERSION = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 const fail = (code) => ({ ok: false, code, captureComplete: false, retainEvidence: true });
+
+// Keep the canonical v1 finalizer shape: existing outcome-only rows and durable retries
+// already use these receipts. An empty coordinator retrospective alone is not a match.
+export function outcomeOnlyRetrospective(repo, { runId, issue, outcome, pr = null, headSha = null }) {
+  const evidence = outcome === "merged"
+    ? { kind: "github", digest: digest(`${repo}#${pr}@${headSha}`) }
+    : { kind: "guard", digest: digest(`guard:${repo}:${issue}:${runId}:FAILED`) };
+  return { schemaVersion: 1, runId, issue, headSha, phase: "terminal", outcome, pr,
+    evidence: [evidence], findings: [], notes: [], nextAction: { kind: "none", component: null } };
+}
+
+function readOutcomeOnly(repo, payload) {
+  const prior = JSON.parse(payload);
+  if (prior.outcome !== "merged" && (prior.outcome !== "failed" || prior.pr !== null || prior.headSha !== null)) return null;
+  const checked = validateRetrospective(outcomeOnlyRetrospective(repo, prior));
+  return checked.ok && JSON.stringify(checked.packet) === payload ? checked : null;
+}
 
 export function validateRetrospective(value) {
   if (!keys(value, ["schemaVersion", "runId", "issue", "headSha", "phase", "outcome", "pr", "durationMs", "costUsd", "evidence", "findings", "notes", "nextAction"]) ||
@@ -59,8 +77,7 @@ export function validateRetrospective(value) {
   const checked = validateObservation({ runId: value.runId, issue: value.issue, headSha: value.headSha,
     outcome: value.outcome === "pending" || value.outcome === "abandoned" ? "blocked" : value.outcome,
     durationMs: value.durationMs, costUsd: value.costUsd,
-    findings: findings.filter((f) => !["disputed", "retracted"].includes(f.disposition))
-      .map(({ category, key, severity }) => ({ category, key, severity })) });
+    findings: findings.map(({ evidenceDigest, ...finding }) => finding) });
   if (checked.error) return fail("INVALID_RETROSPECTIVE");
   return { ok: true, packet: { schemaVersion: 1, runId: checked.observation.runId, issue: value.issue,
     headSha: checked.observation.headSha, phase: value.phase, outcome: value.outcome, pr: value.pr ?? null,
@@ -126,20 +143,34 @@ export function captureRetrospective(input, { repoRoot, exec = (cmd, args, cwd) 
     db.exec("BEGIN IMMEDIATE");
     transactionOpen = true;
     const payload = JSON.stringify(packet);
-    const priorTerminal = db.prepare("SELECT payload FROM learning_retrospectives WHERE repo=? AND run_id=? AND phase='terminal'").get(repo, packet.runId);
-    if (priorTerminal && (packet.phase !== "terminal" || priorTerminal.payload !== payload)) return incomplete("RETROSPECTIVE_CONFLICT");
+    const getPhase = db.prepare("SELECT payload FROM learning_retrospectives WHERE repo=? AND run_id=? AND phase=?");
+    const priorTerminal = getPhase.get(repo, packet.runId, "terminal");
+    if (priorTerminal && packet.phase !== "terminal") return incomplete("RETROSPECTIVE_CONFLICT");
     // A stable run must never cross issues, even before an immutable observation exists.
-    const staged = db.prepare("SELECT payload FROM learning_retrospectives WHERE repo=? AND run_id=? AND phase='handoff'").get(repo, packet.runId);
+    const staged = getPhase.get(repo, packet.runId, "handoff");
     if (staged && JSON.parse(staged.payload).issue !== packet.issue) return incomplete("RETROSPECTIVE_CONFLICT");
+    const insert = db.prepare("INSERT INTO learning_retrospectives(repo,run_id,phase,payload) VALUES(?,?,?,?)");
     if (packet.phase === "terminal") {
-      const result = recordObservation(db, repo, observation, { withinTransaction: true });
-      if (!result.ok) return incomplete(result.code);
-    }
-    // Terminal metadata is immutable too, including across concurrent retries.
-    if (packet.phase === "terminal") {
-      db.prepare("INSERT OR IGNORE INTO learning_retrospectives(repo,run_id,phase,payload) VALUES(?,?,?,?)").run(repo, packet.runId, packet.phase, payload);
-      const stored = db.prepare("SELECT payload FROM learning_retrospectives WHERE repo=? AND run_id=? AND phase='terminal'").get(repo, packet.runId);
-      if (stored.payload !== payload) return incomplete("RETROSPECTIVE_CONFLICT");
+      if (!priorTerminal) {
+        const result = recordObservation(db, repo, observation, { withinTransaction: true });
+        if (!result.ok) return incomplete(result.code);
+        insert.run(repo, packet.runId, "terminal", payload);
+      } else if (priorTerminal.payload !== payload) {
+        // Only the canonical outcome-only record admits one immutable retrospective supplement.
+        // Do not copy staged handoff findings or change the original observation/cohort metrics.
+        const initial = readOutcomeOnly(repo, priorTerminal.payload);
+        if (!initial || initial.packet.issue !== packet.issue || initial.packet.outcome !== packet.outcome ||
+            (initial.packet.headSha !== null && initial.packet.headSha !== packet.headSha) ||
+            (initial.packet.pr !== null && initial.packet.pr !== packet.pr)) return incomplete("RETROSPECTIVE_CONFLICT");
+        const priorEvidence = getPhase.get(repo, packet.runId, "terminal-evidence");
+        if (priorEvidence && priorEvidence.payload !== payload) return incomplete("RETROSPECTIVE_CONFLICT");
+        if (!priorEvidence) {
+          const result = recordObservation(db, repo, initial.observation, { withinTransaction: true });
+          if (!result.ok || !result.alreadyRecorded) return incomplete("RETROSPECTIVE_CONFLICT");
+          insertObservationFindings(db, repo, observation);
+          insert.run(repo, packet.runId, "terminal-evidence", payload);
+        }
+      }
     } else {
       db.prepare("INSERT INTO learning_retrospectives(repo,run_id,phase,payload) VALUES(?,?,?,?) ON CONFLICT(repo,run_id,phase) DO UPDATE SET payload=excluded.payload").run(repo, packet.runId, packet.phase, payload);
     }

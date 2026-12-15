@@ -157,6 +157,18 @@ slots across worktrees sharing a state store. These are cooperative pre/post che
 process execution, and they do not stop processes or coordinate separate state stores. No new guard
 or scheduler is needed. Recheck on Orca upgrades.
 
+## Learning outcome and recurrence recheck (issue #16)
+
+On Orca **1.4.309**, CLI help (`orchestration`, `orchestration run-show`, `skills`),
+`agent-context --json` (437 commands), host capabilities, installed skill inventory, and bundled
+`orca-cli` and `orchestration` guides were checked against upstream
+[orchestration and product telemetry docs](https://github.com/stablyai/orca/tree/56f399e5a0b90cea320dc13f13b7b6f86650233a/docs/site/content/docs)
+and the [orchestration guide source](https://github.com/stablyai/orca/blob/56f399e5a0b90cea320dc13f13b7b6f86650233a/src/cli/skills/guides/orchestration.md).
+Native Task/Dispatch settlement is not a verified GitHub delivery outcome or a repository-local
+retrospective. Product telemetry is not an issue-scoped evidence ledger. Keep the append-only
+retrospective and disposition-aware recurrence selection in the existing learning store; copy no native
+lifecycle state. Recheck on Orca upgrades.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

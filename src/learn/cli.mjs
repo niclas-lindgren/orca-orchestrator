@@ -2,7 +2,7 @@
 // No agent execution, policy changes, issue creation, or automatic promotion happens here.
 import { readFileSync, statSync } from "node:fs";
 import { repoSlug } from "../config.mjs";
-import { openLearningDb } from "./storage.mjs";
+import { eligibleFindingSource, insertObservationFindings, openLearningDb } from "./storage.mjs";
 import { registerLearningRun, validateRunContext, telemetryReport } from "./telemetry.mjs";
 export { openLearningDb } from "./storage.mjs";
 import { recordUsage, usageReport, validateUsage } from "./usage.mjs";
@@ -100,9 +100,7 @@ export function recordObservation(db, repo, observation, { withinTransaction = f
     db.prepare("INSERT INTO observations(repo,run_id,issue,head_sha,outcome,duration_ms,cost_usd,payload) VALUES(?,?,?,?,?,?,?,?)")
       .run(repo, observation.runId, observation.issue, observation.headSha, observation.outcome,
         observation.durationMs, observation.costUsd, payload);
-    const insert = db.prepare("INSERT INTO findings(repo,run_id,category,key,severity,disposition) VALUES(?,?,?,?,?,?)");
-    for (const finding of observation.findings)
-      insert.run(repo, observation.runId, finding.category, finding.key, finding.severity, finding.disposition ?? "unspecified");
+    insertObservationFindings(db, repo, observation);
     if (!withinTransaction) db.exec("COMMIT");
     return { ok: true, alreadyRecorded: false, runId: observation.runId };
   } catch (error) {
@@ -124,9 +122,9 @@ export function learningReport(db, repo, { limit = 50 } = {}) {
   ).get(repo);
   const rows = db.prepare(
     "SELECT f.category, f.key, COUNT(*) AS occurrences, COUNT(DISTINCT o.issue) AS issues, " +
+    "SUM(f.disposition = 'unspecified') AS reviewerClaims, SUM(f.disposition = 'confirmed') AS confirmedFindings, " +
     "MIN(CASE f.severity WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END) AS severityRank " +
-    "FROM findings f INNER JOIN observations o ON o.repo = f.repo AND o.run_id = f.run_id " +
-    "WHERE f.repo = ? AND f.disposition NOT IN ('retracted', 'disputed') GROUP BY f.category, f.key " +
+    eligibleFindingSource + " GROUP BY f.category, f.key " +
     "ORDER BY occurrences DESC, severityRank ASC, f.category ASC, f.key ASC LIMIT ?"
   ).all(repo, limit);
   return {
@@ -145,6 +143,7 @@ export function learningReport(db, repo, { limit = 50 } = {}) {
     recurringFindings: rows.map((r) => ({
       category: r.category, key: r.key, occurrences: r.occurrences,
       affectedIssues: r.issues, highestSeverity: "P" + r.severityRank,
+      reviewerClaims: r.reviewerClaims, confirmedFindings: r.confirmedFindings,
     })),
   };
 }

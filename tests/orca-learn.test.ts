@@ -85,7 +85,7 @@ describe("orca-learn persistence and proposals", () => {
     const report = runLearn(["report"], { repoRoot: root });
     expect(report.result.recurringFindings).toEqual([{
       category: "review", key: "tenant-isolation",
-      occurrences: 3, affectedIssues: 3, highestSeverity: "P1",
+      occurrences: 3, affectedIssues: 3, highestSeverity: "P1", reviewerClaims: 3, confirmedFindings: 0,
     }]);
     const proposals = runLearn(["propose"], { repoRoot: root });
     expect(proposals.result).toMatchObject({

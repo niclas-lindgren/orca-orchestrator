@@ -1,12 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeConfig, setActiveConfig } from "../src/config.mjs";
 import { claimIssue, adoptRun, openState } from "../src/auto/state.mjs";
-import { openLearningDb } from "../src/learn/cli.mjs";
+import { learningReport, openLearningDb } from "../src/learn/cli.mjs";
 import { finalizeRuns } from "../src/learn/finalize.mjs";
-import { captureRetrospective } from "../src/learn/retrospective.mjs";
+import { captureRetrospective, runRetrospective } from "../src/learn/retrospective.mjs";
 import { captureCommand } from "../src/learn/telemetry.mjs";
 import { telemetryReport } from "../src/learn/telemetry.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
@@ -60,6 +60,60 @@ describe("automatic outcome capture", () => {
     expect(observations()).toEqual([{ run_id: "r1", outcome: "merged", head_sha: HEAD }]);
     expect(run(db, exec)).toMatchObject({ coverage: { observed: 1, finalizedNow: 0 }, runs: [{ status: "ALREADY_OBSERVED" }] });
     expect(observations()).toHaveLength(1);
+  });
+
+  it.each(["merged", "failed"])("appends recovered retrospective evidence after automatic %s finalization", (outcome) => {
+    const db = stateDb();
+    claimIssue(db, { issue: 5, owner: "o", runId: "r1", now: T0 }); register("r1", 5);
+    if (outcome === "failed") db.prepare("UPDATE runs SET state='FAILED' WHERE issue=5").run();
+    const exec = gh({ merged: outcome === "merged" ? [{ number: 5, headRefOid: HEAD }] : [] });
+    const evidenceDigest = "d".repeat(64);
+    const finding = { category: "review", key: "recovered", severity: "P2", disposition: "confirmed", evidenceDigest };
+    const handoff = { schemaVersion: 1, runId: "r1", issue: 5, headSha: HEAD, phase: "handoff", outcome: "pending", pr: 5,
+      evidence: [{ kind: "review", digest: evidenceDigest }], findings: [finding, { ...finding, key: "handoff-only" }],
+      notes: [], nextAction: { kind: "none", component: null } };
+    expect(captureRetrospective(handoff, { repoRoot: root }).ok).toBe(true);
+    const automatic = run(db, exec).runs[0];
+    expect(automatic).toMatchObject({ status: "FINALIZED", outcome });
+    const learning = openLearningDb(root);
+    try {
+      const snapshot = () => learning.prepare("SELECT * FROM observations").all();
+      const original = snapshot();
+      const outcomePacket = readFileSync(automatic.retryFile, "utf8");
+      expect(learningReport(learning, repo).recurringFindings).toEqual([]);
+      const terminal = { ...handoff, phase: "terminal", outcome, findings: [finding], costUsd: 0 };
+      const interrupted = captureRetrospective(terminal, { repoRoot: root, exec, openDb: () => { throw new Error("interrupted"); } });
+      expect(interrupted.code).toBe("RETROSPECTIVE_UNAVAILABLE");
+      const retry = (file: string) => runRetrospective(["--input", file], { repoRoot: root, exec }).result;
+      learning.exec(`CREATE TRIGGER simulate_supplement_failure BEFORE INSERT ON learning_retrospectives
+        WHEN NEW.phase = 'terminal-evidence' BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END`);
+      expect(retry(interrupted.retryFile)).toMatchObject({ ok: false, code: "RETROSPECTIVE_UNAVAILABLE", retainEvidence: true });
+      expect(snapshot()).toEqual(original);
+      expect(learningReport(learning, repo).recurringFindings).toEqual([]);
+      learning.exec("DROP TRIGGER simulate_supplement_failure");
+      expect(retry(interrupted.retryFile)).toMatchObject({ ok: true, retrospective: { findings: [finding], costUsd: 0 } });
+      expect(retry(interrupted.retryFile).ok).toBe(true);
+      expect(retry(automatic.retryFile).ok).toBe(true);
+      expect(readFileSync(automatic.retryFile, "utf8")).toBe(outcomePacket);
+      expect(snapshot()).toEqual(original);
+      expect(run(db, exec)).toMatchObject({ coverage: { registered: 1, observed: 1, finalizedNow: 0 } });
+      expect(learningReport(learning, repo)).toMatchObject({ summary: { runs: 1, [outcome]: 1 },
+        recurringFindings: [{ key: "recovered", occurrences: 1, affectedIssues: 1, highestSeverity: "P2" }] });
+      expect(learning.prepare("SELECT disposition FROM findings").all()).toEqual([{ disposition: "confirmed" }]);
+      const metadata = learning.prepare("SELECT phase,payload FROM learning_retrospectives WHERE phase <> 'handoff' ORDER BY phase").all();
+      expect(metadata).toEqual([
+        { phase: "terminal", payload: JSON.stringify(JSON.parse(outcomePacket).packet) },
+        { phase: "terminal-evidence", payload: JSON.stringify(JSON.parse(readFileSync(interrupted.retryFile, "utf8")).packet) },
+      ]);
+      for (const change of [{ issue: 6 }, { outcome: "blocked" }, { findings: [{ ...finding, severity: "P1" }] }]) {
+        expect(captureRetrospective({ ...terminal, ...change }, { repoRoot: root, exec }).code).toBe("RETROSPECTIVE_CONFLICT");
+      }
+      if (outcome === "merged") {
+        const wrongPrExec = (() => ({ status: 0, stdout: JSON.stringify({ number: 6, merged: true, state: "closed",
+          head: { sha: HEAD }, base: { ref: "main", repo: { full_name: repo } }, merge_commit_sha: MERGE }) })) as never;
+        expect(captureRetrospective({ ...terminal, pr: 6 }, { repoRoot: root, exec: wrongPrExec }).code).toBe("RETROSPECTIVE_CONFLICT");
+      }
+    } finally { learning.close(); db.close(); }
   });
 
   it("keeps the registered identity across adoption (no double count) and finalizes it", () => {

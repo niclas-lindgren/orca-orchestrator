@@ -9,16 +9,14 @@
 // re-running is idempotent (the immutable retry packet and terminal payload are
 // deterministic). It is evidence, never authority: callers must not let a failure here
 // change a merge, lease, review or cleanup decision except where stated by the caller.
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { repoSlug } from "../config.mjs";
 import { branchFor } from "../auto/worktrees.mjs";
 import { getRun, transfersFor } from "../auto/state.mjs";
-import { captureRetrospective } from "./retrospective.mjs";
+import { captureRetrospective, outcomeOnlyRetrospective } from "./retrospective.mjs";
 import { openLearningDb } from "./storage.mjs";
 
 const defaultExec = (command, args, cwd) => spawnSync(command, args, { cwd, encoding: "utf8", timeout: 30_000 });
-const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 function mergedPr(exec, repoRoot, issue) {
   const r = exec("gh", ["pr", "list", "--head", branchFor(issue), "--state", "merged", "--json", "number,headRefOid"], repoRoot);
@@ -71,14 +69,12 @@ export function finalizeRuns({ repoRoot, stateDb, issue, exec = defaultExec, cap
       const guard = getRun(stateDb, row.issue);
       let input;
       if (merged.state === "MERGED") {
-        input = { schemaVersion: 1, runId: row.runId, issue: row.issue, headSha: merged.headSha, phase: "terminal", outcome: "merged", pr: merged.number,
-          evidence: [{ kind: "github", digest: sha(`${repo}#${merged.number}@${merged.headSha}`) }], findings: [], notes: [], nextAction: { kind: "none", component: null } };
+        input = outcomeOnlyRetrospective(repo, { ...base, outcome: "merged", pr: merged.number, headSha: merged.headSha });
       } else if (merged.state === "AMBIGUOUS" || merged.state === "UNREADABLE") {
         runs.push({ ...base, status: merged.state === "AMBIGUOUS" ? "AMBIGUOUS" : "SOURCE_UNREADABLE", detail: merged.state === "AMBIGUOUS" ? `${merged.count} merged PRs for the issue branch` : "GitHub could not be read; nothing recorded" });
         continue;
       } else if (guard?.state === "FAILED") {
-        input = { schemaVersion: 1, runId: row.runId, issue: row.issue, headSha: null, phase: "terminal", outcome: "failed", pr: null,
-          evidence: [{ kind: "guard", digest: sha(`guard:${repo}:${row.issue}:${row.runId}:FAILED`) }], findings: [], notes: [], nextAction: { kind: "none", component: null } };
+        input = outcomeOnlyRetrospective(repo, { ...base, outcome: "failed" });
       } else {
         runs.push({ ...base, status: "PENDING", detail: `no merged PR and guard state ${guard?.state ?? "absent"} is not a verified terminal outcome` });
         continue;
