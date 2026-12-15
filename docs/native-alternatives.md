@@ -121,6 +121,19 @@ fences a GitHub merge against this package's repository lease. The guard re-read
 fresh clock before recording intent and again before invoking `gh pr merge`. This narrows the
 window locally; GitHub does not check the lease atomically with the merge. Recheck on Orca upgrades.
 
+## Review browser custody recheck (0.6.8, issue #28)
+
+On Orca **1.4.309**, CLI help (`tab`, `browser`, `fill`, `eval`, `click`, `mouse click`),
+`agent-context --json` (437 commands), `status --json` host capabilities, the installed skill
+inventory and bundled `orca-cli` browser reference and `orchestration` guide were checked against
+[upstream browser docs and CLI source](https://github.com/stablyai/orca/tree/d7ecfc4e6d7c5ac4495ac0b08ace1de2dfaece0a).
+Native Orca still owns browser transport, page targeting and exact-URL checks; none of these checks
+joins a browser action to the package's fenced `review-browser` grant or live issue lease. With a
+grant supplied or required, Send and Delete re-read the existing grant before each browser call,
+including confirmation and cleanup. This is not atomic with the native action; a command already
+submitted may still have taken effect. On loss, preserve the durable Send intent or return the
+observed Delete evidence; do not attempt further browser calls or blind retries. Recheck on upgrade.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

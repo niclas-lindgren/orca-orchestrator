@@ -8,6 +8,8 @@ import { isPlaceholderConversation, reviewDiagnostics, reviewRead, reviewReconci
 import { acquireSendLock, messageHash as messageHashFor, sendStatePaths } from "../src/orca/review-send-state.mjs";
 import { main, parseArgs } from "../src/orca/cli.mjs";
 import { useFixtureConfig } from "./fixtures/config.mjs";
+import { acquireResource, releaseResource } from "../src/auto/resources.mjs";
+import { claimIssue, defaultStateDir, openState } from "../src/auto/state.mjs";
 
 const PROJECT = "https://chatgpt.com/g/g-p-6a3f627992648191a41d0b2097584655/project";
 const CHAT = PROJECT.replace(/project$/, "c/review-1");
@@ -84,6 +86,128 @@ function browser() {
   return { state, calls, commands, exec };
 }
 const options = (f: ReturnType<typeof browser>) => ({ repoRoot: "/repo", pageId: "p", message: "review", stateDir, exec: f.exec, sleep: () => {} });
+
+describe("live grant at browser action boundaries", () => {
+  const T = 10_000;
+  const holder = { resource: "review-browser", issue: 28, owner: "coordinator", runId: "r1" };
+  afterEach(() => { useFixtureConfig(); });
+
+  function granted({ expireAfterIntent = false } = {}) {
+    useFixtureConfig({ resources: { requireReviewGrant: true } }, stateDir);
+    const messageFile = join(stateDir, "request.txt");
+    writeFileSync(messageFile, "review");
+    const paths = sendStatePaths(defaultStateDir(stateDir), "p");
+    const withDb = <R,>(fn: (db: ReturnType<typeof openState>) => R) => {
+      const db = openState(join(defaultStateDir(stateDir), "state.db"));
+      try { return fn(db); } finally { db.close(); }
+    };
+    withDb((db) => claimIssue(db, { ...holder, now: T }));
+    const acquire = () => withDb((db) => {
+      const result = acquireResource(db, { ...holder, host: "h", operation: "review", now: T + 1 });
+      if (!result.ok || !result.grant) throw new Error("Fixture did not acquire a grant");
+      return result.grant.token;
+    });
+    let token = acquire();
+    let time = T + 2;
+    const f = browser();
+    const invoke = (command: string, exec = f.exec) => main([
+      command, "--page", "p", "--message-file", messageFile,
+      "--grant-token", String(token), "--grant-issue", String(holder.issue), "--grant-owner", holder.owner, "--grant-run", holder.runId,
+    ], { repoRoot: stateDir, exec: (c, a) => c === "git" ? { status: 0, stdout: `${stateDir}/.git\n`, stderr: "" } : exec(c, a),
+      now: () => expireAfterIntent && existsSync(paths.record) ? T + 31 * 60_000 : time });
+    return { f, paths, invoke, expire: () => { time = T + 31 * 60_000; }, replaceGrant: () => {
+      withDb((db) => releaseResource(db, { ...holder, token }));
+      token = acquire();
+    } };
+  }
+
+  it("does not Send when the lease expires during the final baseline read", () => {
+    const { f, paths, invoke, expire } = granted();
+    const result = invoke("review-send", (c, a) => {
+      const reply = f.exec(c, a);
+      if (a[0] === "eval" && a.some((v) => v.includes("submittedPromptEntries")) && f.state.draft) expire();
+      return reply;
+    });
+    expect(result).toMatchObject({ code: 1, result: { code: "REVIEW_GRANT_INVALID", grantCode: "LEASE_LOST", grantStillHeld: false } });
+    expect(f.state.draft).toBe("review");
+    expect(f.state.clicks).toBe(0);
+    expect(existsSync(paths.record)).toBe(false);
+  });
+
+  it("rechecks after the intent write, not just before it", () => {
+    const { f, paths, invoke } = granted({ expireAfterIntent: true });
+    expect(invoke("review-send")).toMatchObject({ code: 1, result: { code: "REVIEW_GRANT_INVALID", grantCode: "LEASE_LOST", submission: "not-attempted" } });
+    expect(f.state.clicks).toBe(0);
+    const record = JSON.parse(readFileSync(paths.record, "utf8"));
+    expect(record).toMatchObject({ state: "attempted", messageHash: messageHashFor("review") });
+    expect(record).not.toHaveProperty("click");
+  });
+
+  it.each(["", "browser_host_unavailable"])("stops after Send loses its fence and retains the click outcome (%s)", (clickError) => {
+    const { f, paths, invoke, replaceGrant } = granted();
+    f.state.afterClickError = clickError;
+    const result = invoke("review-send", (c, a) => {
+      const reply = f.exec(c, a);
+      if (a[0] === "click") replaceGrant();
+      return reply;
+    });
+    expect(result).toMatchObject({ code: 1, result: { code: "REVIEW_GRANT_INVALID", grantCode: "STALE_GRANT", grantStillHeld: false, submission: "unconfirmed", pageId: "p",
+      click: clickError ? "error" : "ok", ...(clickError ? { clickError } : {}) } });
+    expect(f.calls.at(-1)?.[0]).toBe("click");
+    expect(f.state.clicks).toBe(1);
+    const record = JSON.parse(readFileSync(paths.record, "utf8"));
+    expect(record).toMatchObject({ state: "attempted", pageId: "p", url: PROJECT, messageHash: messageHashFor("review"), click: clickError ? "error" : "ok" });
+    if (clickError) expect(record.clickError).toBe(clickError);
+    expect(invoke("review-reconcile").result).toMatchObject(clickError
+      ? { ok: false, code: "SEND_UNATTRIBUTED" }
+      : { ok: true, submission: "confirmed", url: CHAT });
+    expect(f.state.clicks).toBe(1);
+  });
+
+  it.each(["before confirmation", "after confirmation", "after verification opens", "after verification reads"])("stops Delete when custody is lost %s", (loss) => {
+    const { f, invoke, expire, replaceGrant } = granted();
+    f.state.url = CHAT;
+    const clicks: string[] = [];
+    const calls: string[][] = [];
+    const ok = (result = {}) => ({ status: 0, stdout: JSON.stringify({ ok: true, result }), stderr: "" });
+    const result = invoke("review-delete", (c, a) => {
+      calls.push(a);
+      if (a[0] === "click") {
+        const ref = a[a.indexOf("--element") + 1];
+        clicks.push(ref);
+        if (ref === "e5" && loss === "after confirmation") replaceGrant();
+        return ok();
+      }
+      if (a[0] === "tab" && a[1] === "create") {
+        if (loss === "after verification opens") expire();
+        return ok({ browserPageId: "v1" });
+      }
+      if (a[0] === "tab" && a[1] === "list" && clicks.length === 3) {
+        expire();
+        return ok({ tabs: [{ browserPageId: "v1", url: PROJECT }] });
+      }
+      if (a[0] === "tab" && a[1] === "close") return ok();
+      const reply = f.exec(c, a);
+      // The focus read immediately before the confirmation click is still allowed; the click is not.
+      if (loss === "before confirmation" && a[0] === "tab" && a[1] === "list" && clicks.length === 2) expire();
+      return reply;
+    });
+    expect(result).toMatchObject({ code: 1, result: { code: "REVIEW_GRANT_INVALID", grantStillHeld: false,
+      grantCode: loss === "after confirmation" ? "STALE_GRANT" : "LEASE_LOST" } });
+    expect(calls.some((a) => a[0] === "tab" && a[1] === "close")).toBe(false);
+    if (loss === "before confirmation") {
+      expect(clicks).toEqual(["e3", "e4"]);
+      expect(calls.at(-1)?.slice(0, 2)).toEqual(["tab", "list"]);
+      expect(result.result).not.toHaveProperty("deletion");
+    } else {
+      expect(clicks).toEqual(["e3", "e4", "e5"]);
+      expect(result.result).toMatchObject({ deletion: { pageId: "p", conversationId: "review-1", url: CHAT, click: "ok", confirmed: loss === "after verification reads",
+        ...(loss !== "after confirmation" ? { verificationPageId: "v1" } : {}) } });
+      expect(calls.at(-1)?.slice(0, 2)).toEqual(loss === "after confirmation" ? ["click", "--page"]
+        : loss === "after verification opens" ? ["tab", "create"] : ["tab", "list"]);
+    }
+  });
+});
 
 describe("durable review submission", () => {
   it("persists a hash-only intent before the click and proves message acceptance", () => {

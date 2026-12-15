@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.8 - 2026-12-15
+
+- Recheck the exact live `review-browser` grant before every browser step in guarded `review-send` and `review-delete` (#28). Stop on lost custody without retrying or cleaning up the browser; retain the durable Send intent or report the observed Delete evidence for reconciliation by the live holder. Native page and URL protections are unchanged.
+
 ## 0.6.7 - 2026-12-15
 
 - Recheck issue lease custody with a fresh clock immediately before recording merge intent and again before calling GitHub (#24). Refuse with `LEASE_LOST` without sending a merge request when either check fails; preserve any intent already recorded for reconciliation.
