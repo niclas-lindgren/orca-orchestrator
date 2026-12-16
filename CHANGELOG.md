@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.11 - 2026-12-15
+
+- Append one matching terminal retrospective after outcome-only automatic finalization without replacing the original observation or counting the run twice (#16). Only explicit terminal findings enter recurrence; staged handoff findings are not promoted automatically.
+- Use the same eligible findings for learning proposals and improvement packets (#16). Disputed and retracted findings do not affect counts or severity; unspecified reviewer claims are counted separately from confirmed findings.
+
 ## 0.6.10 - 2026-12-15
 
 - Make `launch-check` block on malformed worker inventories, incomplete paging, or missing liveness, and refuse retry when native Task status is completed or unproven, even for a single failed dispatch (#29).

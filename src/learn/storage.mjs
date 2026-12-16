@@ -3,6 +3,18 @@ import { mkdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { activeConfig } from "../config.mjs";
 
+// This is the recurrence input for both aggregate proposals and single-key packets.
+// A finding is unique per repository/run/category/key; unspecified is a reviewer claim.
+export const eligibleFindingSource = `FROM findings f JOIN observations o
+  ON o.repo = f.repo AND o.run_id = f.run_id
+  WHERE f.repo = ? AND f.disposition IN ('confirmed','fixed','open','downgraded','unspecified')`;
+
+export function insertObservationFindings(db, repo, observation) {
+  const insert = db.prepare("INSERT INTO findings(repo,run_id,category,key,severity,disposition) VALUES(?,?,?,?,?,?)");
+  for (const finding of observation.findings)
+    insert.run(repo, observation.runId, finding.category, finding.key, finding.severity, finding.disposition ?? "unspecified");
+}
+
 // Explicit learning commands wait for a busy store; best-effort command telemetry gives up quickly
 // (`busyMs`) so a locked database can never delay a delivery command.
 export function openLearningDb(repoRoot, { busyMs = 5000 } = {}) {
