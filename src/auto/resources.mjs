@@ -82,13 +82,24 @@ const holderDetails = (db, held, now, proof) => ({
 // that a separately launched install, gate, or other helper process stopped.
 const canReclaimWithNativeProof = (resource, proof) => resource === "review-browser" && proof?.status === "dead";
 
-function serveNextWaiterInner(db, resource, now) {
+function serveNextWaiterInner(db, resource, now, observeHolder) {
   const next = db.prepare("SELECT * FROM resource_queue WHERE resource = ? ORDER BY position LIMIT 1").get(resource);
   if (!next) return { ok: true, served: null };
   const r = runRow(db, next.issue);
+  if (!r || (r.lease_expires_at !== null && r.lease_expires_at <= now)) {
+    db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
+    return serveNextWaiterInner(db, resource, now, observeHolder);
+  }
   if (!liveHolder(r, next.owner, next.run_id, now)) {
     db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
-    return serveNextWaiterInner(db, resource, now);
+    return serveNextWaiterInner(db, resource, now, observeHolder);
+  }
+  if (next.dispatch_id && observeHolder) {
+    const proof = observeHolder({ resource, token: 0, issue: next.issue, owner: next.owner, runId: next.run_id, dispatchId: next.dispatch_id, host: next.host, operation: next.operation });
+    if (!proof || proof.status !== "live") {
+      db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
+      return serveNextWaiterInner(db, resource, now, observeHolder);
+    }
   }
   db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
   if (!liveHolder(runRow(db, next.issue), next.owner, next.run_id, now)) return { ok: false, code: "LEASE_LOST" };
@@ -170,7 +181,7 @@ export function releaseResource(db, { resource, token, issue, owner, runId, now 
     if (held.token !== token || held.issue !== issue || held.owner !== owner || held.run_id !== runId) return { ok: false, code: "STALE_RELEASE", currentToken: held.token };
     db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
     if (resource === "review-browser") {
-      const serveResult = serveNextWaiterInner(db, resource, now);
+      const serveResult = serveNextWaiterInner(db, resource, now, null);
       if (serveResult.ok && serveResult.served) {
         return { ok: true, already: false, served: serveResult.served, remainingWaiters: serveResult.remainingWaiters };
       }
@@ -211,7 +222,7 @@ export function reclaimResource(db, { resource, now = Date.now(), observeHolder 
     }
     db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
     if (resource === "review-browser") {
-      const serveResult = serveNextWaiterInner(db, resource, now);
+      const serveResult = serveNextWaiterInner(db, resource, now, observeHolder);
       if (serveResult.ok && serveResult.served) {
         return { ok: true, already: false, reclaimed: view(held), served: serveResult.served, remainingWaiters: serveResult.remainingWaiters, ...(proof ? { holderProof: proof } : {}) };
       }
@@ -248,11 +259,11 @@ export function removeWaiter(db, { resource, issue, owner, runId, dispatchId = n
 }
 
 /** Serve the next waiter in queue by granting the resource to them. Used by external callers to manually trigger serving. */
-export function serveNextWaiter(db, { resource, now = Date.now() }) {
+export function serveNextWaiter(db, { resource, now = Date.now(), observeHolder = null }) {
   const invalid = checkName(resource);
   if (invalid) return invalid;
   return immediate(db, () => {
     ensure(db);
-    return serveNextWaiterInner(db, resource, now);
+    return serveNextWaiterInner(db, resource, now, observeHolder);
   });
 }

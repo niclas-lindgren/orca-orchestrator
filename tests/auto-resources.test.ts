@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCommand } from "../src/auto/cli.mjs";
 import { adoptRun, claimIssue, openState } from "../src/auto/state.mjs";
-import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource } from "../src/auto/resources.mjs";
+import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource, listQueueWaiters } from "../src/auto/resources.mjs";
 
 const T0 = 1_000_000;
 const TTL = 30 * 60_000;
@@ -362,4 +362,16 @@ describe("review-slot queue for serialized access (#63)", () => {
     expect(r2.served.issue).toBe(3);
   });
 
+
+  it("drops dead waiter with expired lease from queue", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 3, owner: "waiter2", runId: "r3", host: "h1", operation: "wait", now: T0 + 1 });
+    const slightlyExpiredTime = T0 + 2;
+    db.prepare("UPDATE runs SET state = 'FAILED', lease_expires_at = ? WHERE issue = 2").run(T0);
+    const release = releaseResource(db, { resource: "review-browser", token: holder.grant.token, issue: 1, owner: "holder", runId: "r1", now: slightlyExpiredTime });
+    expect(release).toMatchObject({ ok: true, served: { issue: 3 } });
+    expect(listQueueWaiters(db, { resource: "review-browser" }).waiters).toHaveLength(0);
+  });
 });
