@@ -315,19 +315,17 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       return { code, result };
     }
     if (command === "renew-waiter") {
-      const unknown = Object.keys(flags).filter((k) => !["issue", "owner", "run", "worker-live", "ttl-min"].includes(k));
+      const unknown = Object.keys(flags).filter((k) => !["issue", "owner", "run", "dispatch", "ttl-min"].includes(k));
       if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
       const who = lease(flags);
       if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
-      if (flags["worker-live"] === undefined) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--worker-live must be true or false" } };
-      const workerLive = flags["worker-live"] === "true";
+      if (!flags.dispatch) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--dispatch is required for native proof" } };
       const ttlMs = flags["ttl-min"] ? Number(flags["ttl-min"]) * 60_000 : undefined;
       if (ttlMs !== undefined && !(ttlMs > 0)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--ttl-min must be positive" } };
-      const r = renewWaiterLease(db, { ...who, ttlMs, now, workerLive });
-      return { code: r.ok ? 0 : 1, result: r };
-    }
-    if (!["claim", "renew", "release"].includes(command)) {
-      return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command ?? ""}`.trim() } };
+      const observeHolder = (holder) => observeResourceHolder(holder, { repoRoot, exec });
+      const proof = observeHolder({ dispatchId: flags.dispatch, owner: who.owner, host: "local" });
+      const r = renewWaiterLease(db, { ...who, ttlMs, now, proof });
+      return { code: r.ok ? 0 : r.code === "INVALID_ARGS" ? 2 : 1, result: r };
     }
     const who = lease(flags);
     if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
