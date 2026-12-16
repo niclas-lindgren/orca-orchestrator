@@ -38,13 +38,15 @@ export const CONFIG_FILE: "orca.config.json";
 
 export class ConfigError extends Error {
   code: string;
-  constructor(code: string, message: string);
+  details: { stateDir?: string; expectedStateDir?: string };
+  constructor(code: string, message: string, details?: ConfigError["details"]);
 }
 
 export function normalizeConfig(raw: unknown, options?: { repoRoot?: string; origin?: string | null }): OrcaConfig;
-export function resolveRepoRoot(cwd?: string): string;
+export function resolveRepoRoot(cwd?: string, options?: { requireCommonRoot?: boolean }): string;
 export function resolveConfigRoot(cwd?: string, repoRoot?: string): string;
 export function loadConfig(configRoot: string, options?: { repoRoot?: string }): OrcaConfig;
+export function validateStateStore(config: OrcaConfig): string;
 export function setActiveConfig(config: OrcaConfig): void;
 export function activateRepositoryConfig(cwd?: string): OrcaConfig;
 export function activeConfig(): OrcaConfig;

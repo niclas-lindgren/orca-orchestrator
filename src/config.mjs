@@ -3,16 +3,17 @@
 // constants. A CLI process loads the config once (`loadConfig` + `setActiveConfig`) and the
 // modules read it through `activeConfig()`; tests can pass their own object to `setActiveConfig`.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 
 export const CONFIG_FILE = "orca.config.json";
 
 export class ConfigError extends Error {
-  constructor(code, message) {
+  constructor(code, message, details = {}) {
     super(message);
     this.name = "ConfigError";
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -25,11 +26,14 @@ const DEFAULTS = Object.freeze({
 });
 
 /** Repository root for `cwd`. A linked worktree resolves to the main checkout. */
-export function resolveRepoRoot(cwd = process.cwd()) {
+export function resolveRepoRoot(cwd = process.cwd(), { requireCommonRoot = false } = {}) {
   const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" });
-  if (r.status !== 0) return resolve(cwd);
-  const common = r.stdout.trim();
-  return common.endsWith("/.git") ? dirname(common) : resolve(cwd);
+  const common = r.status === 0 ? r.stdout.trimEnd() : "";
+  if (isAbsolute(common) && basename(common) === ".git") return dirname(common);
+  if (requireCommonRoot) {
+    throw new ConfigError("GIT_COMMON_ROOT_UNRESOLVED", `Cannot locate the main checkout's .git common directory from ${cwd}${common ? ` (Git reported ${common})` : ""}. Run the guard from the intended repository checkout or linked worktree.`);
+  }
+  return resolve(cwd);
 }
 
 /**
@@ -115,18 +119,64 @@ export function normalizeConfig(raw, { repoRoot = ".", origin = null } = {}) {
   return Object.freeze(config);
 }
 
+function readConfig(file, { optional = false } = {}) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (optional) return {};
+      throw new ConfigError("CONFIG_MISSING", `${file} not found. Create it (see docs/configuration.md in orca-orchestrator).`);
+    }
+    throw new ConfigError("CONFIG_INVALID", `${file} cannot be loaded: ${error.message}`);
+  }
+}
+
 export function loadConfig(configRoot, { repoRoot = configRoot } = {}) {
   const file = join(configRoot, CONFIG_FILE);
-  if (!existsSync(file)) {
-    throw new ConfigError("CONFIG_MISSING", `${file} not found. Create it (see docs/configuration.md in orca-orchestrator).`);
+  return normalizeConfig(readConfig(file), { repoRoot, origin: file });
+}
+
+/** Validate the store before any configured CLI command or telemetry can open it. */
+export function validateStateStore(config) {
+  const { repoRoot, origin } = config;
+  const rootConfig = join(repoRoot, CONFIG_FILE);
+  const location = (setting, source) => {
+    if (typeof setting !== "string" || !setting.trim()) {
+      throw new ConfigError("CONFIG_INVALID", `${source}: stateDir must be a non-empty string`);
+    }
+    const stateDir = resolve(repoRoot, setting);
+    const subpath = relative(repoRoot, stateDir);
+    if (parse(setting).root || !subpath || isAbsolute(subpath) || subpath === ".." || subpath.startsWith(`..${sep}`)) {
+      throw new ConfigError("STATE_DIR_OUTSIDE_REPO", `${source}: stateDir must be a relative path inside the Git common-dir checkout ${repoRoot}; got ${stateDir}.`, { stateDir });
+    }
+    return stateDir;
+  };
+  const stateDir = location(config.stateDir, origin);
+  if (origin !== rootConfig) {
+    // Only storage identity comes from the common checkout. All other settings
+    // still come from the worktree's config, including proposed policy changes.
+    const root = readConfig(rootConfig, { optional: true });
+    if (!root || typeof root !== "object" || Array.isArray(root)) {
+      throw new ConfigError("CONFIG_INVALID", `${rootConfig}: config must be a JSON object`, { stateDir });
+    }
+    const expectedStateDir = location(Object.hasOwn(root, "stateDir") ? root.stateDir : DEFAULTS.stateDir, rootConfig);
+    if (stateDir !== expectedStateDir) {
+      throw new ConfigError("STATE_DIR_MISMATCH", `${origin} selects ${stateDir}, but the shared store defined by ${rootConfig} (or its default) is ${expectedStateDir}. Align stateDir or run the guard from the main checkout; no state was opened.`, { stateDir, expectedStateDir });
+    }
   }
-  let raw;
-  try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    throw new ConfigError("CONFIG_INVALID", `${file} is not valid JSON: ${error.message}`);
+  // Reject a redirected directory or database. A missing component is allowed
+  // for first use, but an existing symlink (even a dangling one) is not.
+  let path = repoRoot;
+  for (const name of [...relative(repoRoot, stateDir).split(sep), "state.db"]) {
+    path = join(path, name);
+    try {
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    } catch (error) {
+      throw new ConfigError("STATE_DIR_UNSAFE", `Cannot verify the shared state store at ${path}: ${error.message}`, { stateDir });
+    }
+    throw new ConfigError("STATE_DIR_UNSAFE", `The shared state store cannot use the symlink ${path}. Run the guard with a store inside the main checkout.`, { stateDir });
   }
-  return normalizeConfig(raw, { repoRoot, origin: file });
+  return stateDir;
 }
 
 let active = null;

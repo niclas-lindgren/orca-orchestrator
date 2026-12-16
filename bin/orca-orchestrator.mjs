@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { checkSkills, installSkills } from "../src/skills.mjs";
 import { join } from "node:path";
-import { CONFIG_FILE, ConfigError, loadConfig, resolveConfigRoot, resolveRepoRoot, setActiveConfig } from "../src/config.mjs";
+import { CONFIG_FILE, ConfigError, loadConfig, resolveConfigRoot, resolveRepoRoot, setActiveConfig, validateStateStore } from "../src/config.mjs";
 import { runCommand } from "../src/auto/cli.mjs";
 import { main as orcaMain } from "../src/orca/cli.mjs";
 import { runLearn } from "../src/learn/cli.mjs";
@@ -36,13 +36,12 @@ const STARTER = {
   ],
 };
 
-function fail(code, message, exitCode = 2) {
-  process.stdout.write(`${JSON.stringify({ ok: false, code, error: message })}\n`);
-  process.exitCode = exitCode;
+function fail(code, message, details = {}) {
+  process.stdout.write(`${JSON.stringify({ ok: false, code, error: message, ...details })}\n`);
+  process.exitCode = 2;
 }
 
 const [which, ...rest] = process.argv.slice(2);
-const repoRoot = resolveRepoRoot();
 
 if (which === "delivery") {
   // An operator can prepare an exception when the normal adapter/config is unavailable.
@@ -51,7 +50,7 @@ if (which === "delivery") {
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = code;
 } else if (which === "init") {
-  const file = join(repoRoot, CONFIG_FILE);
+  const file = join(resolveRepoRoot(), CONFIG_FILE);
   if (existsSync(file)) fail("CONFIG_EXISTS", `${file} already exists; edit it directly`);
   else {
     writeFileSync(file, `${JSON.stringify(STARTER, null, 2)}\n`);
@@ -62,7 +61,7 @@ if (which === "delivery") {
   // Skills are versioned files: act on the checkout the command runs in (a linked worktree's own tree),
   // never on the main checkout the lease state lives in.
   const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  const here = top.status === 0 ? top.stdout.trim() : repoRoot;
+  const here = top.status === 0 ? top.stdout.trim() : resolveRepoRoot();
   const dir = join(here, i >= 0 && rest[i + 1] ? rest[i + 1] : ".agents/skills");
   const receipt = which === "install-skills" ? installSkills(dir) : checkSkills(dir);
   process.stdout.write(`${JSON.stringify(receipt)}\n`);
@@ -74,8 +73,12 @@ if (which === "delivery") {
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = code;
 } else if (which === "auto" || which === "orca" || which === "learn") {
+  let repoRoot, stateDir;
   try {
-    setActiveConfig(loadConfig(resolveConfigRoot(process.cwd(), repoRoot), { repoRoot }));
+    repoRoot = resolveRepoRoot(process.cwd(), { requireCommonRoot: true });
+    const config = loadConfig(resolveConfigRoot(process.cwd(), repoRoot), { repoRoot });
+    stateDir = validateStateStore(config);
+    setActiveConfig(config);
     const started = performance.now();
     let receipt;
     try {
@@ -89,10 +92,11 @@ if (which === "delivery") {
           process.stderr.write("Orca learning: telemetry incomplete; delivery receipt unchanged.\n");
       }
     }
-    process.stdout.write(`${JSON.stringify(receipt.result)}\n`);
+    const output = which === "learn" ? receipt.result : { ...receipt.result, repoRoot, stateDir };
+    process.stdout.write(`${JSON.stringify(output)}\n`);
     process.exitCode = receipt.code;
   } catch (error) {
-    if (error instanceof ConfigError) fail(error.code, error.message);
+    if (error instanceof ConfigError) fail(error.code, error.message, { repoRoot, stateDir, ...error.details });
     else throw error;
   }
 } else {
