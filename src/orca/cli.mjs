@@ -45,7 +45,9 @@ import { control, preflight, startWave } from "./fleet-control.mjs";
 import { runCommand as runAuto } from "../auto/cli.mjs";
 import { captureCommand } from "../learn/telemetry.mjs";
 import { launchCheck } from "./launch-check.mjs";
-import { reviewCheck, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
+import { reviewCheck, reviewClearDraft, reviewDelete, reviewDiagnostics, reviewOpen, reviewRead, reviewReconcile, reviewSend, reviewWait } from "./review-browser.mjs";
+import { isDraftHash } from "./review-draft-state.mjs";
+import { observeResourceHolder } from "./resource-holder.mjs";
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -79,6 +81,13 @@ export function parseArgs(argv) {
   if (command === "cleanup" || command === "resume-report" || command === "next-action" || command === "checkpoint-reconcile" || command === "finalize-learning") {
     const n = Number(flags.issue);
     return Number.isInteger(n) && n > 0 ? { command, issue: n } : { error: "--issue must be a positive integer" };
+  }
+  if (command === "review-clear-draft") {
+    const allowed = ["page", "expect-url", "draft-hash", "workspace"];
+    if (Object.keys(flags).some((key) => !allowed.includes(key)) || !flags.page || !flags["expect-url"] || !isDraftHash(flags["draft-hash"])) {
+      return { error: "review-clear-draft requires --page, --expect-url and an exact SHA-256 --draft-hash; optionally --workspace" };
+    }
+    return { command, pageId: flags.page, expectedUrl: flags["expect-url"], draftHash: flags["draft-hash"], workspace: flags.workspace };
   }
   if (["review-send", "review-reconcile", "review-read", "review-wait", "review-delete"].includes(command)) {
     if (!flags.page) return { error: `${command} requires --page` };
@@ -166,10 +175,11 @@ export function main(argv, options) {
   const { stripped, grant, error } = extractGrant(argv);
   if (error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error } };
   const isReview = stripped[0]?.startsWith("review-");
-  let required = false;
-  try { required = isReview && activeConfig().resources?.requireReviewGrant === true; } catch { required = false; }
-  if (isReview && (grant || required)) {
-    if (!grant) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_REQUIRED", error: "resources.requireReviewGrant is set: pass --grant-token, --grant-issue, --grant-owner and --grant-run for the review-browser grant" } };
+  const clearDraft = stripped[0] === "review-clear-draft";
+  let configured = false;
+  try { configured = isReview && activeConfig().resources?.requireReviewGrant === true; } catch { /* Clear is mandatory even without config. */ }
+  if (isReview && (grant || clearDraft || configured)) {
+    if (!grant) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_REQUIRED", error: "Pass --grant-token, --grant-issue, --grant-owner and --grant-run for the live review-browser grant" } };
     const now = options.now ?? Date.now;
     const checkReviewGrant = () => {
       try {
@@ -180,7 +190,7 @@ export function main(argv, options) {
     };
     const verdict = checkReviewGrant();
     if (!verdict.ok) return { code: 1, result: { ok: false, code: "REVIEW_GRANT_INVALID", grantCode: verdict.code, error: "the review-browser grant is not held by this exact run and token; nothing was sent to the browser" } };
-    const fencedMutation = ["review-send", "review-delete"].includes(stripped[0]);
+    const fencedMutation = clearDraft || ["review-send", "review-delete"].includes(stripped[0]);
     const out = mainUnguarded(stripped, { ...options, checkReviewGrant: fencedMutation ? checkReviewGrant : null });
     if (out.result.grantStillHeld === false) return out;
     const after = checkReviewGrant();
@@ -217,7 +227,8 @@ function withGrantDb(repoRoot, fn) {
   try { return fn(db); } finally { db.close(); }
 }
 
-function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), ownsLease: suppliedOwnsLease = null, readHostFn = null, checkReviewGrant = null }) {
+function mainUnguarded(argv, { repoRoot, exec: suppliedExec, now = () => Date.now(), ownsLease: suppliedOwnsLease = null, readHostFn = null, checkReviewGrant = null }) {
+  const exec = suppliedExec ?? run;
   const parsed = parseArgs(argv);
   if (parsed.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: parsed.error } };
   const { command, issue, owner, runId, agent } = parsed;
@@ -372,6 +383,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
     return { code: receipt.ok ? 0 : 1, result: { ...receipt, learning: { ok: learning.ok, captureComplete: learning.captureComplete, coverage: learning.coverage ?? null, code: learning.code ?? null } } };
   }
   if (command.startsWith("review-")) {
+    const observeHolder = (holder) => observeResourceHolder(holder, { repoRoot,
+      ...(suppliedExec ? { exec: (c, a, o) => suppliedExec(c, a, o.cwd, { timeoutMs: o.timeout }) } : {}) });
     const base = { repoRoot, exec, ...(parsed.workspace ? { workspace: parsed.workspace } : {}) };
     // Only the commands that use the message file read it; a stray --message-file elsewhere is ignored.
     let messageText;
@@ -394,7 +407,8 @@ function mainUnguarded(argv, { repoRoot, exec = run, now = () => Date.now(), own
       : command === "review-check" ? reviewCheck(base)
       : command === "review-diagnostics" ? reviewDiagnostics({ ...base, pageId: parsed.pageId })
       : command === "review-reconcile" ? reviewReconcile({ ...base, pageId: parsed.pageId, message: messageText.trim() })
-      : command === "review-send" ? reviewSend({ ...base, checkReviewGrant, pageId: parsed.pageId, message: messageText.trim(), ...(priorMessageText !== undefined ? { priorMessage: priorMessageText.trim() } : {}) })
+      : command === "review-send" ? reviewSend({ ...base, checkReviewGrant, observeHolder, pageId: parsed.pageId, message: messageText.trim(), ...(priorMessageText !== undefined ? { priorMessage: priorMessageText.trim() } : {}) })
+      : command === "review-clear-draft" ? reviewClearDraft({ ...base, checkReviewGrant, observeHolder, ...parsed })
       : command === "review-delete" ? reviewDelete({ ...base, checkReviewGrant, pageId: parsed.pageId, firstMessage: messageText, projectId: parsed.projectId })
       : command === "review-read" ? reviewRead({ ...base, pageId: parsed.pageId })
       : reviewWait({ ...base, pageId: parsed.pageId });

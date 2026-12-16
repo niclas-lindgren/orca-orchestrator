@@ -75,9 +75,24 @@ If a reply stops mid-sentence, the client truncated it. Ask for the blocking fin
 
 ## A new chat already contains a draft, or Send stays disabled with text in the composer
 
-ChatGPT carries an unsent draft into new chats, so a freshly opened chat can arrive with text in the composer. The
-adapter refuses to overwrite it (`DRAFT_NOT_EMPTY`) and starts nothing: review the text, clear it if it is a leftover
-from your own earlier attempt, then rerun.
+ChatGPT can carry an unsent draft into new chats. `DRAFT_NOT_EMPTY` preserves it and reports its exact SHA-256,
+length, first-line preview, recorded-holder status and `draftLocation` (page, exact URL, workspace, and the browser
+host/profile ID or label when Orca exposes them). Keep the preview private. On a desktop bridge the review browser is
+on the connected desktop; the terminal running the guard and the tab's workspace are not the renderer. For a locally
+rendered or server-streamed tab, use its Orca browser host indicator. If metadata is missing, use `review-diagnostics`
+with the reported page and workspace or ask the operator of the hosting Orca browser; do not guess the profile.
+
+`resource-acquire --resource review-browser` attempts recovery under the new live grant. Bare `resource-reclaim`
+only releases the old grant: it has no live successor and cannot touch the browser. To reclaim and recover in one
+step, pass the same successor flags as acquire (`--issue`, `--owner`, `--run`, `--host`, `--operation`, and the
+successor's `--dispatch` when available). Both paths report `draftRecovery`. A failed recovery can still return a
+held grant and token; stop and preserve the evidence, and release that exact token when relinquishing custody.
+
+For a draft reported as belonging to a proven-dead holder, the live grant holder can also use
+[`review-clear-draft`](../skills/orca-fleet/references/browser-review.md#recover-a-proven-dead-holders-unsent-draft)
+with the exact page, URL and reported hash. Only a previously recorded, exact unsent request qualifies. Unknown,
+legacy, edited, live-holder or unproven drafts stay untouched. Do not use a raw browser command, retry an ambiguous
+clear, edit guard state, or infer death from a timeout. Escalate the preserved draft and location to the operator.
 
 If Send stays disabled while the composer visibly holds the request (even after `reload` and after typing a
 character), the ChatGPT client itself is not accepting input: it is usually an account or session problem (usage

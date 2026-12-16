@@ -15,6 +15,7 @@ import { acquireResource, adoptResources, checkResource, listResources, reclaimR
 import { readCheckpoint, writeCheckpoint } from "./checkpoint.mjs";
 import { runRetrospective } from "../learn/retrospective.mjs";
 import { observeResourceHolder } from "../orca/resource-holder.mjs";
+import { recoverReviewDrafts } from "../orca/review-browser.mjs";
 
 export function parseFlags(argv) {
   const flags = {};
@@ -218,14 +219,18 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
         "resource-check": ["resource", "token", "issue", "owner", "run"],
         "resource-release": ["resource", "token", "issue", "owner", "run"],
         "resource-adopt": ["issue", "owner", "run", "from-run"],
-        "resource-reclaim": ["resource"],
+        "resource-reclaim": ["resource", "issue", "owner", "run", "dispatch", "host", "operation"],
         "resource-status": ["resource"],
       }[command];
       if (!allowed) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command}` } };
       const unknown = Object.keys(flags).filter((k) => !allowed.includes(k));
       if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
+      const bareReclaim = command === "resource-reclaim" && Object.keys(flags).every((key) => key === "resource");
+      if (command === "resource-reclaim" && !bareReclaim && flags.resource !== "review-browser") {
+        return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "reclaim with a successor is only supported for review-browser" } };
+      }
       let who = {};
-      if (allowed.includes("issue")) {
+      if (allowed.includes("issue") && !bareReclaim) {
         who = lease(flags);
         if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
       }
@@ -234,12 +239,28 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       const observeHolder = (grant) => observeResourceHolder(grant, { repoRoot, exec });
       let r;
       if (command === "resource-status") r = { ok: true, grants: listResources(db, { now, resource: flags.resource }) };
-      else if (command === "resource-reclaim") r = reclaimResource(db, { resource: flags.resource, now, observeHolder });
+      else if (bareReclaim) r = reclaimResource(db, { resource: flags.resource, now, observeHolder });
       else if (command === "resource-adopt") r = flags["from-run"] ? adoptResources(db, { ...who, fromRunId: flags["from-run"], now }) : { ok: false, code: "INVALID_ARGS", error: "--from-run is required" };
       else if (command === "resource-release") r = releaseResource(db, { ...who, resource: flags.resource, token });
       else if (command === "resource-check") r = checkResource(db, { ...who, resource: flags.resource, token, now });
       else if (paused) r = { ok: false, code: "PAUSED" };
-      else r = acquireResource(db, { ...who, resource: flags.resource, dispatchId: flags.dispatch ?? null, host: flags.host, operation: flags.operation, now, observeHolder, clock, paused: () => isPaused(stateDir) });
+      else {
+        // Reclaim with a successor uses the same atomic token replacement as acquire.
+        // Bare reclaim remains release-only: it cannot authorize a browser mutation.
+        r = acquireResource(db, { ...who, resource: flags.resource, dispatchId: flags.dispatch ?? null, host: flags.host, operation: flags.operation, now, observeHolder, clock, paused: () => isPaused(stateDir) });
+        if (r.ok && flags.resource === "review-browser") {
+          const checkReviewGrant = () => {
+            try { return checkResource(db, { ...who, resource: flags.resource, token: r.grant.token, now: clock() }); }
+            catch { return { ok: false, code: "GRANT_STATE_UNAVAILABLE" }; }
+          };
+          const draftRecovery = recoverReviewDrafts({ stateDir, repoRoot, grant: r.grant, checkReviewGrant, observeHolder,
+            ...(exec ? { exec: (c, a, cwd, o) => exec(c, a, { cwd, encoding: "utf8", timeout: o?.timeoutMs }) } : {}) });
+          if (!draftRecovery.ok) {
+            r = { ...r, ok: false, code: "REVIEW_DRAFT_RECOVERY_REFUSED", grantStillHeld: checkReviewGrant().ok, draftRecovery,
+              detail: "Draft recovery refused. Do not proceed to review; preserve the evidence and use the returned token to release the grant if still held." };
+          } else if (draftRecovery.receipts.length) r = { ...r, draftRecovery };
+        }
+      }
       return { code: r.ok ? 0 : r.code === "INVALID_ARGS" ? 2 : 1, result: r };
     }
     if (command === "review-record" || command === "review-forget") {

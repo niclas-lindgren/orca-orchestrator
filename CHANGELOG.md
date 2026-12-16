@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.15 - 2026-12-16
+
+- Identify unrelated review drafts by exact hash, length, first line, known holder status and browser location. Under a live review-browser grant, clear only a recorded unsent request whose exact holder Orca proves exited. Recovery runs on acquisition or reclaim with a live successor, or explicitly via `orca review-clear-draft`; every clear attempt records a hash-only audit receipt (#62).
+
 ## 0.6.14 - 2026-12-16
 
 - Refuse to use a different guard state store from a linked worktree, before a status or reclaim can silently succeed against an empty database (#60). Guard receipts report `repoRoot` and `stateDir` so a separate clone is visible.
