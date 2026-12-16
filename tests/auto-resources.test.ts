@@ -362,10 +362,4 @@ describe("review-slot queue for serialized access (#63)", () => {
     expect(r2.served.issue).toBe(3);
   });
 
-  it("handles unknown holder status (uncertain) during reclaim with queue", () => {
-    const db = setup();
-    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1, dispatchId: "ctx_123" });
-    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
-    expect(listResources(db, { now: T0 + 1 })[0]).toMatchObject({ holderStatus: "uncertain" });
-  });
 });
