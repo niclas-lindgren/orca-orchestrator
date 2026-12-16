@@ -20,7 +20,7 @@ Orca covers the safeguard it provides.
 | `fleet-control` pause/resume | native automatic-work pause | Native pause covers automatic restores, not our new-dispatch gate. |
 | `learn` usage/cost | status-bar usage tracking | Native tracks provider quota/rate limits, with no per-issue attributable token/cost record and no CLI. |
 | `verify-head`, `merge`, PR/issue reads | [Orca hosted reviews](https://orca.dev/docs/review/github), `orca worktree set --pr` | Orca links PRs and surfaces issues, checks, review and merge/queue UI. The installed CLI provides workspace metadata, not a policy-bound verify or merge receipt. The guard uses `gh` for fresh revision/check evidence and a head-matched merge. |
-| Review browser flow | `orca tab`, `eval`, `fill`, `click` | Already built on the native primitives; only chat identity/exact-head logic is ours. |
+| Review browser flow | `orca tab`, `eval`, `fill`, `click` | Built on native page/URL-pinned primitives; guard-specific chat identity, exact-head evidence, and dead-holder draft provenance are ours. |
 
 ## Liveness and supervision renewal audit (0.6.2, issue #25)
 
@@ -143,6 +143,16 @@ grant supplied or required, Send and Delete re-read the existing grant before ea
 including confirmation and cleanup. This is not atomic with the native action; a command already
 submitted may still have taken effect. On loss, preserve the durable Send intent or return the
 observed Delete evidence; do not attempt further browser calls or blind retries. Recheck on upgrade.
+
+## Dead-holder review drafts (0.6.15, issues #62 and #56)
+
+On Orca **1.4.309**, `clear --help` and the browser guide advertise native `--page` and `--expect-url` for
+`clear`; the `agent-context` inventory and upstream browser docs/guide do not expose a composer-content
+precondition. A separate read followed by native `clear` would allow an intervening edit at the same URL.
+The guard uses native pinned `eval` to compare the text and clear it in one synchronous page operation. It
+reuses the exact local holder proof from native `worker-show` and our live lease/token check; Orca has no
+binding between its browser composer, an unsent guard request, and that grant. No additional worker, browser
+profile, queue, or lifecycle state is managed. Recheck on upgrade.
 
 ## Gate and install custody recheck (0.6.9, issue #28)
 

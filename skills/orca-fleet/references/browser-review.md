@@ -63,6 +63,36 @@ A page whose stored intent was written by an older build can refuse sequencing w
 
 A crash may leave a `.lock` file. Locks do not expire on timeout, and even successful read-only reconciliation does not clear them. Report `SEND_LOCKED` and its exact path. Only an operator who has independently established the sender is stopped and reconciled its intent may arrange lock recovery; this protocol provides no automatic lock deletion or lifecycle stop/retry authority.
 
+## Recover a proven-dead holder's unsent draft
+
+On a paired remote workspace, Orca may render the review tab on the connected desktop (**This device**) or
+on the server (**Server (streamed)**). Check the tab's hosting Orca browser, not the host of the agent shell.
+`DRAFT_NOT_EMPTY` preserves the draft and reports `draftHash` (exact SHA-256), `draftLength`, a bounded
+`draftFirstLine` preview, `draftOwnership`, and `draftLocation` with page, URL, workspace, and browser host and
+profile metadata when available. Keep the preview private; use `review-diagnostics --page PAGE_ID --workspace PATH`
+or ask the hosting operator when profile or host metadata is missing.
+
+A `review-browser` acquisition tries to clear a known unsent request from a prior holder. Bare `auto resource-reclaim`
+is release-only; `resource-reclaim` with the successor's acquire flags takes a live grant and runs the same recovery.
+If `draftRecovery` refuses, stop before proceeding to review; the returned `grant` can still be held. Preserve the
+receipt and use that exact token to release when relinquishing custody. The adapter does not start a browser or open a
+replacement tab to recover an inaccessible page.
+
+The live grant holder can explicitly invoke the same guarded primitive using the returned page, URL and hash:
+
+```text
+GUARD orca review-clear-draft --page PAGE_ID --expect-url EXACT_URL --draft-hash SHA256 --workspace PATH --grant-token TOKEN --grant-issue ISSUE --grant-owner OWNER --grant-run RUN
+```
+
+Only a guard-recorded, exact unsent request filled into an empty composer under a fenced dispatch qualifies.
+Native `worker-show` must prove that exact holder settled, exited and released its terminal. The current grant is
+mandatory even without `resources.requireReviewGrant`. Matching across pages is limited to the configured project
+landing URL and the same explicitly known browser host and profile. Older unattributed drafts, edits, rich or
+unreadable composers, pending sends, and live or unproven holders are not cleared. A timeout is not exit proof.
+`auditFile` points to a hash-only receipt with the recorded holder, proof, and clear outcome; it is not a submission
+or verdict. A lost reply or grant after dispatch can leave the outcome unconfirmed: inspect the exact page and do not
+retry the clear blindly. No Send intent or crash lock is changed.
+
 ## Browser-host loss and review acceptance
 
 `BROWSER_HOST_UNAVAILABLE` means the exact hosting browser cannot currently be reached. `SEND_UNCONFIRMED` after a click means the request may have been delivered; its `causeCode` can identify host loss or URL mismatch. Keep the existing page, request file, native question/request ids and review provenance. Report the next actor and action (for example, human restores Mac Orca connection, coordinator reconciles this page). Continue independent work only where authorized. Silence or a disconnected Mac does not release a shared browser slot or prove a worker exited.

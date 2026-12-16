@@ -8,6 +8,8 @@ import { peekConfig, requireSetting } from "../config.mjs";
 import { browserCapabilityReport } from "./capabilities.mjs";
 import { defaultStateDir } from "../auto/state.mjs";
 import { acquireSendLock, messageHash, readSendIntent, sendStatePaths, writeSendIntent } from "./review-send-state.mjs";
+import { draftAudit, forgetDraftRequest, forgetPageDraftRequests, isDraftHash, listDraftRequests, recordDraftRequest } from "./review-draft-state.mjs";
+import { observeResourceHolder } from "./resource-holder.mjs";
 
 // Every review/consult chat must live in the repository's configured ChatGPT project
 // (`review.projectId` / `review.projectName` in orca.config.json). The slug after the id is optional
@@ -102,10 +104,11 @@ function assertReviewGrant(checkReviewGrant) {
   if (!checkReviewGrant) return;
   const verdict = checkReviewGrant();
   if (verdict?.ok !== true) throw new ReviewGrantLost(verdict?.code ?? "GRANT_STATE_UNAVAILABLE");
+  return verdict.grant;
 }
 
 // Orca 1.4.309 pins the page/URL, not our grant. Check locally immediately before each native call
-// in Send/Delete, including reads, so fallbacks and verification cannot continue after custody loss.
+// in Send/Delete/Clear, including reads, so fallbacks and verification cannot continue after custody loss.
 function fencedBrowserExec(exec, checkReviewGrant) {
   if (!checkReviewGrant) return exec;
   return (...args) => {
@@ -188,8 +191,8 @@ function activeTab(exec, cwd, pageId) {
 function focus(exec, cwd, pageId, projectId = reviewProjectId()) {
   const found = activeTab(exec, cwd, pageId);
   if (!found.ok) return found;
-  if (isReviewProjectUrl(found.tab.url, { projectId })) return { ok: true, url: found.tab.url, outsideProject: false };
-  if (outsideProjectAllowed() && isOutsideChatUrl(found.tab.url)) return { ok: true, url: found.tab.url, outsideProject: true };
+  if (isReviewProjectUrl(found.tab.url, { projectId })) return { ok: true, url: found.tab.url, outsideProject: false, tab: found.tab };
+  if (outsideProjectAllowed() && isOutsideChatUrl(found.tab.url)) return { ok: true, url: found.tab.url, outsideProject: true, tab: found.tab };
   return refuse("WRONG_PROJECT", found.tab.url);
 }
 
@@ -262,6 +265,70 @@ function pageState(exec, cwd, pageId, url) {
 }
 
 const DRAFT_JS = `(() => { const e = document.querySelector('#prompt-textarea, textarea, [contenteditable=true]'); return (${composerDraftText.toString()})(e); })()`;
+
+// Clear deliberately recognizes only the exact text composer, not the broad Send selector.
+// Fail closed on unfamiliar markup, embedded objects or text the Send reader would omit.
+export function exactDraftText(element, readText) {
+  if (!element || !element.isConnected) return null;
+  if (element.tagName === "TEXTAREA" && !element.disabled && !element.readOnly) return element.value;
+  if (element.getAttribute("contenteditable") !== "true") return null;
+  const plain = (node) => node.nodeType === 3 || (node.nodeName === "BR" && !node.childNodes.length);
+  if (!Array.from(element.childNodes).every((node) => node.nodeName === "P" && Array.from(node.childNodes).every(plain) &&
+      (node.getAttribute("data-empty-paragraph") !== "true" || node.textContent === ""))) return null;
+  if (element.childNodes.length === 1 && element.firstChild.textContent === "" && element.firstChild.childNodes.length <= 1) return "";
+  return readText(element);
+}
+
+const EXACT_DRAFT_JS = `(() => { const fields = document.querySelectorAll('#prompt-textarea'); return JSON.stringify(fields.length === 1 ? (${exactDraftText.toString()})(fields[0], ${composerDraftText.toString()}) : null); })()`;
+
+// Orca 1.4.309 has pinned `clear`, but no compare-and-clear. Compare again in the same
+// synchronous, pinned eval as the mutation so a changed draft/URL is never blindly cleared.
+export function compareAndClearDraft(document, url, expected, readText) {
+  if (document.location.href !== url) return "url-changed";
+  const fields = document.querySelectorAll("#prompt-textarea");
+  if (fields.length !== 1 || readText(fields[0]) !== expected) return "draft-changed";
+  const e = fields[0];
+  const view = document.defaultView;
+  if (e.tagName === "TEXTAREA") {
+    Object.getOwnPropertyDescriptor(view.HTMLTextAreaElement.prototype, "value").set.call(e, "");
+  } else {
+    const paragraph = document.createElement("p");
+    // This is the editor's empty-paragraph placeholder, not an additional line of text.
+    paragraph.setAttribute("data-empty-paragraph", "true");
+    paragraph.append(document.createElement("br"));
+    e.replaceChildren(paragraph);
+  }
+  e.dispatchEvent(new view.InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+  return "cleared";
+}
+const CLEAR_DRAFT_JS = (url, text) => `(${compareAndClearDraft.toString()})(document, ${JSON.stringify(url)}, ${JSON.stringify(text)}, (e) => (${exactDraftText.toString()})(e, ${composerDraftText.toString()}))`;
+
+function browserLocation(pageId, focused, workspace) {
+  return { pageId, url: focused.url, workspace, browserHost: focused.tab.browserHost ?? null,
+    profileId: focused.tab.profileId ?? null, profileLabel: focused.tab.profileLabel ?? null };
+}
+
+function sameDraftScope(a, b) {
+  if (a.url !== b.url) return false;
+  const sameHost = JSON.stringify(a.browserHost) === JSON.stringify(b.browserHost);
+  if (a.pageId === b.pageId) return sameHost && a.profileId === b.profileId;
+  // A project landing composer can be shared across pages; do not infer a shared
+  // profile or renderer from the agent's/worktree's host or from a missing field.
+  return a.url === reviewProjectUrl() && sameHost && a.browserHost !== null && !!a.profileId && a.profileId === b.profileId;
+}
+
+function draftOwner(stateDir, location, hash, observeHolder, currentGrant) {
+  const matches = listDraftRequests(stateDir).filter((r) => r.draftHash === hash && sameDraftScope(r, location));
+  if (!matches.length) return { status: "unknown" };
+  if (matches.length !== 1) return { status: "unproven", reason: "multiple-recorded-holders" };
+  const { holder, pageId: sourcePageId } = matches[0];
+  const proof = currentGrant?.token === holder.token ? { status: "live", reason: "current-grant" } : observeHolder(holder);
+  return { status: proof.status, holder, sourcePageId, proof };
+}
+
+function draftIdentity(text) {
+  return { draftHash: messageHash(text), draftLength: text.length, draftFirstLine: text.split(/\r?\n|\r/, 1)[0].slice(0, 160) };
+}
 export const FIRST_MESSAGE_JS =
   "(() => { const user = document.querySelector('main [data-message-author-role=\"user\"], main [data-user-message-bubble=\"true\"]'); const message = user?.querySelector('.whitespace-pre-wrap') || user; if (message) return JSON.stringify({ text: message.innerText || '', fallback: false }); const m = document.querySelector('main')?.innerText || ''; const i = m.indexOf('You said:'); if (i < 0) return JSON.stringify({ text: '', fallback: true }); const j = m.indexOf('ChatGPT said:', i); return JSON.stringify({ text: m.slice(i + 9, j < 0 ? undefined : j), fallback: true }); })()";
 
@@ -588,14 +655,124 @@ function typedFill(exec, cwd, pageId, url, message) {
   return draft.ok && normDraft(draft.text) === normDraft(message);
 }
 
+/** Clear only an exact unsent request from an independently proven dead holder. Never sends or changes Send intent. */
+export function reviewClearDraft({ repoRoot, exec = defaultExec, pageId, expectedUrl, draftHash, stateDir, workspace,
+  checkReviewGrant, observeHolder = (holder) => observeResourceHolder(holder, { repoRoot }), recoveryLocation = null }) {
+  if (!checkReviewGrant) return refuse("REVIEW_GRANT_REQUIRED", "Clearing a draft always requires the live review-browser grant.");
+  if (!pageId || !expectedUrl || !isDraftHash(draftHash)) return refuse("INVALID_ARGS", "An exact page, URL and SHA-256 draft hash are required.");
+  const scope = browserScope(exec, repoRoot, workspace);
+  if (scope.error) return scope.error;
+  stateDir ??= defaultStateDir(scope.main);
+  const fenced = fencedBrowserExec(exec, checkReviewGrant);
+  let location = recoveryLocation;
+  const refuseClear = (code, detail) => ({ ...refuse(code, detail), ...(location ? { draftLocation: location } : {}) });
+  let audit;
+  let started = false;
+  const finish = (outcome, result) => {
+    audit.finish(outcome);
+    return { ...result, auditFile: audit.file, clearOutcome: outcome };
+  };
+  try {
+    let found = focus(fenced, scope.cwd, pageId);
+    if (recoveryLocation && found.code === "PAGE_NOT_FOUND") {
+      const tabs = listTabs(fenced, scope.cwd);
+      if (tabs.error) return { ...browserFailure("TAB_LIST_FAILED", tabs), draftLocation: location };
+      const candidates = (tabs.value.tabs ?? []).filter((tab) => tab.browserPageId && typeof tab.url === "string" &&
+        sameDraftScope(recoveryLocation, browserLocation(tab.browserPageId, { url: tab.url, tab }, scope.cwd)));
+      if (candidates.length === 1) {
+        pageId = candidates[0].browserPageId;
+        found = focus(fenced, scope.cwd, pageId);
+      }
+    }
+    if (!found.ok) return { ...found, ...(location ? { draftLocation: location } : {}) };
+    location = browserLocation(pageId, found, scope.cwd);
+    if (location.url !== expectedUrl || (recoveryLocation && !sameDraftScope(recoveryLocation, location))) {
+      return refuseClear("DRAFT_LOCATION_CHANGED", "The page no longer matches the recorded browser location. Nothing was cleared.");
+    }
+    const read = evaluate(fenced, scope.cwd, pageId, EXACT_DRAFT_JS, expectedUrl);
+    if (!read.ok) return { ...read, draftLocation: location };
+    const text = JSON.parse(read.text);
+    if (typeof text !== "string") return refuseClear("DRAFT_UNREADABLE", "Could not identify a supported text-only composer. Nothing was cleared.");
+    if (text === "" && recoveryLocation) {
+      // Nothing to mutate; do not report an empty composer under a lost grant.
+      assertReviewGrant(checkReviewGrant);
+      forgetDraftRequest(stateDir, recoveryLocation.pageId, recoveryLocation.holderToken);
+      return { ok: true, clearOutcome: "already-empty", draftLocation: location };
+    }
+    const identity = draftIdentity(text);
+    if (text === "" || identity.draftHash !== draftHash) {
+      return { ...refuseClear("DRAFT_HASH_MISMATCH", "The composer does not contain the exact requested draft. Nothing was cleared."), ...identity };
+    }
+    const currentGrant = assertReviewGrant(checkReviewGrant);
+    if (!currentGrant || currentGrant.resource !== "review-browser") throw new ReviewGrantLost("GRANT_STATE_UNAVAILABLE");
+    const ownership = draftOwner(stateDir, location, draftHash, observeHolder, currentGrant);
+    if (ownership.status !== "dead" || ownership.holder.token >= currentGrant.token) {
+      return { ...refuseClear("DRAFT_HOLDER_NOT_PROVEN_DEAD", "Only an exact recorded request of a natively proven dead holder can be cleared."), ...identity, draftOwnership: ownership };
+    }
+    // Persist proof before the only mutating call. A crash or lost transport keeps
+    // an attempted receipt, never permission to blindly retry. Never record draft text.
+    audit = draftAudit(stateDir, { draftHash, draftLength: identity.draftLength, draftLocation: location,
+      sourcePageId: ownership.sourcePageId, holder: ownership.holder, holderProof: ownership.proof, clearingGrant: currentGrant });
+    assertReviewGrant(checkReviewGrant);
+    // Claim this exact dead token's proof once. A concurrent clear or a lost
+    // browser reply must not let the same record authorize another mutation.
+    if (!forgetDraftRequest(stateDir, ownership.sourcePageId, ownership.holder.token)) {
+      return finish("not-cleared", refuseClear("DRAFT_PROOF_CHANGED", "The recorded proof is no longer available. Nothing was cleared."));
+    }
+    assertReviewGrant(checkReviewGrant);
+    started = true;
+    const cleared = evaluate(exec, scope.cwd, pageId, CLEAR_DRAFT_JS(expectedUrl, text), expectedUrl);
+    assertReviewGrant(checkReviewGrant);
+    if (cleared.ok && ["draft-changed", "url-changed"].includes(cleared.text)) {
+      return finish("not-cleared", refuseClear("DRAFT_CHANGED", "The page or draft changed before the clear. Nothing was cleared."));
+    }
+    if (!cleared.ok || cleared.text !== "cleared") {
+      return finish("unconfirmed", { ...refuseClear("DRAFT_CLEAR_UNCONFIRMED", "The clear outcome is unknown. Inspect the exact page; do not blindly retry."),
+        ...(cleared.causeCode ? { causeCode: cleared.causeCode } : {}) });
+    }
+    const verified = evaluate(fenced, scope.cwd, pageId, EXACT_DRAFT_JS, expectedUrl);
+    assertReviewGrant(checkReviewGrant);
+    if (!verified.ok || verified.text !== JSON.stringify("")) {
+      return finish("unconfirmed", refuseClear("DRAFT_CLEAR_UNCONFIRMED", "Could not verify an empty composer. Inspect the exact page; do not blindly retry."));
+    }
+    return finish("cleared", { ok: true, draftHash, draftLength: identity.draftLength, draftLocation: location,
+      draftOwnership: ownership });
+  } catch (error) {
+    const result = error instanceof ReviewGrantLost
+      ? grantRefusal(error, started ? "Grant lost after the clear call started. Inspect the exact page before any retry." : "Grant lost before the draft clear. Nothing was cleared.")
+      : refuseClear("DRAFT_STATE_UNAVAILABLE", started ? "The clear outcome could not be safely recorded. Inspect the exact page." : "Draft proof or audit state could not be read or written. Nothing was cleared.");
+    const outcome = started ? "unconfirmed" : "not-cleared";
+    try { return audit ? finish(outcome, { ...result, draftLocation: location }) : { ...result, draftLocation: location }; }
+    catch { return { ...result, draftLocation: location, auditFile: audit.file, clearOutcome: outcome }; }
+  }
+}
+
+/** Normal acquire and reclaim-with-successor use the same guarded clear as the explicit command. */
+export function recoverReviewDrafts({ stateDir, repoRoot, exec, grant, checkReviewGrant, observeHolder }) {
+  let records;
+  try { records = listDraftRequests(stateDir).filter((record) => record.holder.token < grant.token); }
+  catch { return { ok: false, code: "DRAFT_STATE_UNAVAILABLE" }; }
+  const receipts = [];
+  for (const record of records) {
+    const { pageId, url, draftHash, workspace, browserHost, profileId, profileLabel } = record;
+    const recoveryLocation = { pageId, url, workspace, browserHost, profileId, profileLabel, holderToken: record.holder.token };
+    const receipt = reviewClearDraft({ stateDir, repoRoot, exec, pageId, expectedUrl: url, draftHash, workspace,
+      checkReviewGrant, observeHolder, recoveryLocation });
+    receipts.push(receipt);
+    if (!receipt.ok) return { ok: false, code: receipt.code, receipts };
+  }
+  return { ok: true, receipts };
+}
+
 /** Fill once, persist intent before Send, then prove the submitted message rather than just its URL. */
-export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage, checkReviewGrant = null }) {
+export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stateDir, workspace, sleep = defaultSleep, confirmAttempts = 6, confirmIntervalMs = 3000, priorMessage, checkReviewGrant = null, observeHolder = (holder) => observeResourceHolder(holder, { repoRoot }) }) {
   if (!normDraft(message ?? "")) return refuse("MESSAGE_REQUIRED", "A nonempty review message is required.");
   const scope = browserScope(exec, repoRoot, workspace);
   if (scope.error) return scope.error;
   repoRoot = scope.cwd;
   exec = fencedBrowserExec(exec, checkReviewGrant);
-  const paths = sendStatePaths(stateDir ?? defaultStateDir(scope.main), pageId);
+  stateDir ??= defaultStateDir(scope.main);
+  const paths = sendStatePaths(stateDir, pageId);
   let release;
   let recordedIntent;
   let clickOutcome;
@@ -668,12 +845,39 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     const page = pageState(exec, repoRoot, pageId, focused.url);
     const existingDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!existingDraft.ok) return existingDraft;
-    if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) return refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it.");
+    const draftLocation = browserLocation(pageId, focused, repoRoot);
+    if (normDraft(existingDraft.text) && normDraft(existingDraft.text) !== normDraft(message)) {
+      const identity = draftIdentity(existingDraft.text);
+      const grant = checkReviewGrant?.();
+      let ownership;
+      try { ownership = draftOwner(stateDir, draftLocation, identity.draftHash, observeHolder, grant?.grant); }
+      catch { ownership = { status: "unproven", reason: "draft-state-unavailable" }; }
+      return { ...refuse("DRAFT_NOT_EMPTY", "An unrelated draft is present; preserve it instead of overwriting it."),
+        ...identity, draftLocation, draftOwnership: ownership };
+    }
+    const grant = checkReviewGrant?.();
+    // Do not attribute pre-existing text (even an identical draft) to this holder.
+    // Read the strict composer too: ProseMirror may represent empty text with a BR.
+    const beforeFill = grant?.ok && grant.grant?.dispatchId && !normDraft(existingDraft.text)
+      ? evaluate(exec, repoRoot, pageId, EXACT_DRAFT_JS, focused.url) : null;
+    const canRecordDraft = beforeFill?.ok && beforeFill.text === JSON.stringify("");
+    forgetPageDraftRequests(stateDir, pageId);
     const filled = orca(exec, repoRoot, ["fill", "--page", pageId, "--expect-url", focused.url, "--element", composer, "--value", message]);
     if (filled.error) return browserFailure("FILL_FAILED", filled);
     const draft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
     if (!draft.ok) return draft;
     if (normDraft(draft.text) !== normDraft(message)) return refuse("DRAFT_MISMATCH", "Composer text differs from the message");
+    // A request that was filled into an empty composer under an exact grant is eligible
+    // for native dead-holder proof later; renderer-normalized matches never qualify.
+    const recordFencedDraft = () => {
+      if (!canRecordDraft) return;
+      const exact = evaluate(exec, repoRoot, pageId, EXACT_DRAFT_JS, focused.url);
+      if (exact.ok && exact.text === JSON.stringify(message)) {
+        const holder = assertReviewGrant(checkReviewGrant);
+        recordDraftRequest(stateDir, { ...draftLocation, draftHash: messageHash(message), holder });
+      }
+    };
+    recordFencedDraft();
     // No Send button (or a disabled one) after a fill that left the text in place means the app did not register it.
     const typedState = pageState(exec, repoRoot, pageId, focused.url);
     if (!typedState?.unreadable && !typedState?.composerHasLink && (typedState?.sendPresent !== true || typedState?.sendDisabled !== false)) {
@@ -681,6 +885,7 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
       if (!typedFill(exec, repoRoot, pageId, focused.url, message)) {
         return refuse("TYPED_FILL_FAILED", "The request could not be typed into the composer and the previous contents were cleared; nothing was sent. Reconcile or retry with the same page and message file.");
       }
+      recordFencedDraft();
     }
     // The exact draft is revalidated after every fallback, immediately before the click.
     const finalDraft = evaluate(exec, repoRoot, pageId, DRAFT_JS, focused.url);
@@ -724,6 +929,8 @@ export function reviewSend({ repoRoot, exec = defaultExec, pageId, message, stat
     // Do not create a pending intent for an already-lost grant. The fenced executor checks again
     // after the write, immediately before the click. Never erase a pending intent on refusal.
     assertReviewGrant(checkReviewGrant);
+    // Once Send is about to be attempted, recovery belongs only to reconciliation.
+    forgetPageDraftRequests(stateDir, pageId);
     writeSendIntent(paths, intent);
     recordedIntent = intent;
     const clicked = orca(exec, repoRoot, ["click", "--page", pageId, "--expect-url", focused.url, "--element", send]);
