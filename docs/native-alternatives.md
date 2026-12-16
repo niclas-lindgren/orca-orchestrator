@@ -185,6 +185,14 @@ No automatic lease renewal was added: Orca does not observe a waiter on our guar
 parked worker without a wake cannot renew on demand. Existing opt-in `supervise` policy is unchanged.
 Recheck on upgrade; the native read and SQLite write are not one cross-system transaction.
 
+The #58 recheck on **1.4.309** inspected actual `worker-show --environment local --json --full` records:
+`dispatch.hostScope` and `projection.host` identify the local runtime, `projection.liveness.verdict` and
+`projection.resource.terminalState` report exit and release, and `terminalResource.endpointIncarnation`
+retains the exact `structured:<uuid>` session after release. The guard matches that UUID against the
+complete local grant owner label, including `orca-session-<uuid>`; it never follows a retry to prove
+the previous dispatch died. Orca cannot supply a grant-specific mismatch reason or list repository
+resource grants, so diagnosis and status filtering stay in the guard.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

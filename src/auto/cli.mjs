@@ -219,7 +219,7 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
         "resource-release": ["resource", "token", "issue", "owner", "run"],
         "resource-adopt": ["issue", "owner", "run", "from-run"],
         "resource-reclaim": ["resource"],
-        "resource-status": [],
+        "resource-status": ["resource"],
       }[command];
       if (!allowed) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command}` } };
       const unknown = Object.keys(flags).filter((k) => !allowed.includes(k));
@@ -233,7 +233,7 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       if (allowed.includes("token") && !Number.isInteger(token)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--token must be an integer" } };
       const observeHolder = (grant) => observeResourceHolder(grant, { repoRoot, exec });
       let r;
-      if (command === "resource-status") r = { ok: true, grants: listResources(db, { now }) };
+      if (command === "resource-status") r = { ok: true, grants: listResources(db, { now, resource: flags.resource }) };
       else if (command === "resource-reclaim") r = reclaimResource(db, { resource: flags.resource, now, observeHolder });
       else if (command === "resource-adopt") r = flags["from-run"] ? adoptResources(db, { ...who, fromRunId: flags["from-run"], now }) : { ok: false, code: "INVALID_ARGS", error: "--from-run is required" };
       else if (command === "resource-release") r = releaseResource(db, { ...who, resource: flags.resource, token });
