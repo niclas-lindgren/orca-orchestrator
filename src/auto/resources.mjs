@@ -9,6 +9,9 @@
 // the adopting run under a NEW token (the old holder is fenced). A grant is reclaimed
 // without its holder only with proof. A dispatch-backed grant needs exact native
 // exit evidence; the legacy path for grants without a dispatch is explicit only.
+//
+// For review-browser, a serialized queue allows multiple waiters to acquire the resource
+// in FIFO order without manual retry; a parked waiter is served when the holder releases.
 const NAME = /^[a-z][a-z0-9:_.-]{0,63}$/;
 const TERMINAL = ["COMPLETE", "PARKED", "FAILED"];
 
@@ -18,6 +21,12 @@ function ensure(db) {
     dispatch_id TEXT, host TEXT NOT NULL, operation TEXT NOT NULL, granted_at INTEGER NOT NULL
   )`);
   db.exec("CREATE TABLE IF NOT EXISTS resource_tokens (resource TEXT PRIMARY KEY, last INTEGER NOT NULL)");
+  db.exec(`CREATE TABLE IF NOT EXISTS resource_queue (
+    id INTEGER PRIMARY KEY, resource TEXT NOT NULL, position INTEGER NOT NULL, issue INTEGER NOT NULL, owner TEXT NOT NULL, run_id TEXT NOT NULL,
+    dispatch_id TEXT, host TEXT NOT NULL, operation TEXT NOT NULL, enqueued_at INTEGER NOT NULL,
+    UNIQUE(resource, position)
+  )`);
+  db.exec("CREATE TABLE IF NOT EXISTS resource_queue_positions (resource TEXT PRIMARY KEY, last INTEGER NOT NULL)");
 }
 
 function immediate(db, fn) {
@@ -37,6 +46,7 @@ const runRow = (db, issue) => db.prepare("SELECT * FROM runs WHERE issue = ?").g
 const grantRow = (db, resource) => db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource);
 const sameHolder = (g, { issue, owner, runId, host, operation, dispatchId }) => g.issue === issue && g.owner === owner
   && g.run_id === runId && g.host === host && g.operation === operation && g.dispatch_id === dispatchId;
+const sameHolderByIdentity = (g, { issue, owner, runId }) => g.issue === issue && g.owner === owner && g.run_id === runId;
 const liveHolder = (r, owner, runId, now) => Boolean(r && r.owner === owner && r.run_id === runId && r.lease_expires_at !== null && r.lease_expires_at > now);
 const view = (g) => ({ resource: g.resource, token: g.token, issue: g.issue, owner: g.owner, runId: g.run_id, dispatchId: g.dispatch_id, host: g.host, operation: g.operation, grantedAt: g.granted_at });
 
@@ -72,6 +82,26 @@ const holderDetails = (db, held, now, proof) => ({
 // that a separately launched install, gate, or other helper process stopped.
 const canReclaimWithNativeProof = (resource, proof) => resource === "review-browser" && proof?.status === "dead";
 
+function serveNextWaiterInner(db, resource, now) {
+  const next = db.prepare("SELECT * FROM resource_queue WHERE resource = ? ORDER BY position LIMIT 1").get(resource);
+  if (!next) return { ok: true, served: null };
+  const r = runRow(db, next.issue);
+  if (!liveHolder(r, next.owner, next.run_id, now)) {
+    db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
+    return serveNextWaiterInner(db, resource, now);
+  }
+  db.prepare("DELETE FROM resource_queue WHERE id = ?").run(next.id);
+  if (!liveHolder(runRow(db, next.issue), next.owner, next.run_id, now)) return { ok: false, code: "LEASE_LOST" };
+  const last = db.prepare("SELECT last FROM resource_tokens WHERE resource = ?").get(resource)?.last ?? 0;
+  const token = last + 1;
+  db.prepare("INSERT INTO resource_tokens (resource, last) VALUES (?, ?) ON CONFLICT(resource) DO UPDATE SET last = excluded.last").run(resource, token);
+  db.prepare("INSERT INTO resource_grants (resource, token, issue, owner, run_id, dispatch_id, host, operation, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    resource, token, next.issue, next.owner, next.run_id, next.dispatch_id, next.host, next.operation, now
+  );
+  const served = db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource);
+  return { ok: true, served: view(served), remainingWaiters: db.prepare("SELECT COUNT(*) as count FROM resource_queue WHERE resource = ?").get(resource).count };
+}
+
 export function acquireResource(db, { resource, issue, owner, runId, dispatchId = null, host, operation, now = Date.now(), observeHolder, clock = () => now, paused = () => false }) {
   const invalid = checkName(resource) ?? (!host ? bad("--host is required") : !operation ? bad("--operation is required") : null);
   if (invalid) return invalid;
@@ -87,7 +117,25 @@ export function acquireResource(db, { resource, issue, owner, runId, dispatchId 
     if (held) {
       if (sameHolder(held, request)) return { ok: true, already: true, grant: view(held) };
       const proof = currentProof(observation, held);
-      if (!canReclaimWithNativeProof(resource, proof)) return { ok: false, code: "RESOURCE_HELD", ...holderDetails(db, held, at, proof) };
+      if (!canReclaimWithNativeProof(resource, proof)) {
+        if (resource === "review-browser" && !sameHolderByIdentity(held, request)) {
+          const queuedWaiter = db.prepare("SELECT * FROM resource_queue WHERE resource = ? AND issue = ? AND owner = ? AND run_id = ?").get(resource, issue, owner, runId);
+          if (!queuedWaiter) {
+            const last = db.prepare("SELECT last FROM resource_queue_positions WHERE resource = ?").get(resource)?.last ?? 0;
+            const position = last + 1;
+            db.prepare("INSERT INTO resource_queue_positions (resource, last) VALUES (?, ?) ON CONFLICT(resource) DO UPDATE SET last = excluded.last").run(resource, position);
+            db.prepare("INSERT INTO resource_queue (resource, position, issue, owner, run_id, dispatch_id, host, operation, enqueued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+              resource, position, issue, owner, runId, dispatchId, host, operation, at
+            );
+            const totalWaiters = db.prepare("SELECT COUNT(*) as count FROM resource_queue WHERE resource = ?").get(resource).count;
+            return { ok: true, queued: true, position, totalWaiters };
+          } else {
+            const totalWaiters = db.prepare("SELECT COUNT(*) as count FROM resource_queue WHERE resource = ?").get(resource).count;
+            return { ok: true, queued: true, position: queuedWaiter.position, totalWaiters };
+          }
+        }
+        return { ok: false, code: "RESOURCE_HELD", ...holderDetails(db, held, at, proof) };
+      }
       db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
       reclaimed = { reclaimed: view(held), holderProof: proof };
     }
@@ -113,7 +161,7 @@ export function checkResource(db, { resource, token, issue, owner, runId, now = 
 }
 
 /** Only the exact holder identity and token release; the lease need not be live, since releasing only frees capacity. */
-export function releaseResource(db, { resource, token, issue, owner, runId }) {
+export function releaseResource(db, { resource, token, issue, owner, runId, now = Date.now() }) {
   const invalid = checkName(resource);
   if (invalid) return invalid;
   return immediate(db, () => {
@@ -121,6 +169,12 @@ export function releaseResource(db, { resource, token, issue, owner, runId }) {
     if (!held) return { ok: true, already: true };
     if (held.token !== token || held.issue !== issue || held.owner !== owner || held.run_id !== runId) return { ok: false, code: "STALE_RELEASE", currentToken: held.token };
     db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
+    if (resource === "review-browser") {
+      const serveResult = serveNextWaiterInner(db, resource, now);
+      if (serveResult.ok && serveResult.served) {
+        return { ok: true, already: false, served: serveResult.served, remainingWaiters: serveResult.remainingWaiters };
+      }
+    }
     return { ok: true, already: false };
   });
 }
@@ -156,6 +210,12 @@ export function reclaimResource(db, { resource, now = Date.now(), observeHolder 
       return { ok: false, code: details.holderStatus === "live" ? "HOLDER_LIVE" : "OWNERSHIP_UNCERTAIN", ...details };
     }
     db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
+    if (resource === "review-browser") {
+      const serveResult = serveNextWaiterInner(db, resource, now);
+      if (serveResult.ok && serveResult.served) {
+        return { ok: true, already: false, reclaimed: view(held), served: serveResult.served, remainingWaiters: serveResult.remainingWaiters, ...(proof ? { holderProof: proof } : {}) };
+      }
+    }
     return { ok: true, already: false, reclaimed: view(held), ...(proof ? { holderProof: proof } : {}) };
   });
 }
@@ -164,4 +224,35 @@ export function listResources(db, { now = Date.now(), resource } = {}) {
   ensure(db);
   const grants = resource === undefined ? db.prepare("SELECT * FROM resource_grants ORDER BY resource").all() : [grantRow(db, resource)].filter(Boolean);
   return grants.map((g) => ({ ...view(g), holderStatus: holderStatus(db, g, now) }));
+}
+
+/** List all waiters for a resource in queue order. */
+export function listQueueWaiters(db, { resource } = {}) {
+  ensure(db);
+  const invalid = checkName(resource);
+  if (invalid) return invalid;
+  const waiters = db.prepare("SELECT * FROM resource_queue WHERE resource = ? ORDER BY position").all(resource);
+  return { ok: true, waiters: waiters.map((w) => ({ position: w.position, issue: w.issue, owner: w.owner, runId: w.run_id, dispatchId: w.dispatch_id, host: w.host, operation: w.operation, enqueuedAt: w.enqueued_at })) };
+}
+
+/** Remove a waiter from the queue by identity. */
+export function removeWaiter(db, { resource, issue, owner, runId, dispatchId = null }) {
+  const invalid = checkName(resource);
+  if (invalid) return invalid;
+  return immediate(db, () => {
+    const removed = db.prepare("DELETE FROM resource_queue WHERE resource = ? AND issue = ? AND owner = ? AND run_id = ? AND dispatch_id IS ?").run(
+      resource, issue, owner, runId, dispatchId
+    );
+    return { ok: true, removed: removed.changes > 0 };
+  });
+}
+
+/** Serve the next waiter in queue by granting the resource to them. Used by external callers to manually trigger serving. */
+export function serveNextWaiter(db, { resource, now = Date.now() }) {
+  const invalid = checkName(resource);
+  if (invalid) return invalid;
+  return immediate(db, () => {
+    ensure(db);
+    return serveNextWaiterInner(db, resource, now);
+  });
 }

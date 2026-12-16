@@ -11,7 +11,7 @@ import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handover
 import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
-import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource } from "./resources.mjs";
+import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource, listQueueWaiters, removeWaiter, serveNextWaiter } from "./resources.mjs";
 import { readCheckpoint, writeCheckpoint } from "./checkpoint.mjs";
 import { runRetrospective } from "../learn/retrospective.mjs";
 import { observeResourceHolder } from "../orca/resource-holder.mjs";
@@ -221,6 +221,8 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
         "resource-adopt": ["issue", "owner", "run", "from-run"],
         "resource-reclaim": ["resource", "issue", "owner", "run", "dispatch", "host", "operation"],
         "resource-status": ["resource"],
+        "resource-queue-status": ["resource"],
+        "resource-serve-next": ["resource"],
       }[command];
       if (!allowed) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command}` } };
       const unknown = Object.keys(flags).filter((k) => !allowed.includes(k));
@@ -243,6 +245,8 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       else if (command === "resource-adopt") r = flags["from-run"] ? adoptResources(db, { ...who, fromRunId: flags["from-run"], now }) : { ok: false, code: "INVALID_ARGS", error: "--from-run is required" };
       else if (command === "resource-release") r = releaseResource(db, { ...who, resource: flags.resource, token });
       else if (command === "resource-check") r = checkResource(db, { ...who, resource: flags.resource, token, now });
+      else if (command === "resource-queue-status") r = listQueueWaiters(db, { resource: flags.resource });
+      else if (command === "resource-serve-next") r = serveNextWaiter(db, { resource: flags.resource, now });
       else if (paused) r = { ok: false, code: "PAUSED" };
       else {
         // Reclaim with a successor uses the same atomic token replacement as acquire.
