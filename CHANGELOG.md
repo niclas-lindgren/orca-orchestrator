@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.13 - 2026-12-16
+
+- Reclaim stale review-browser grants owned by `orca-session-<uuid>` only when the existing native exit proof matches that exact session and dispatch (#58). Unproven observations now include a `holderProof.reason`; live or mismatched holders and potentially independent gate and install processes stay fenced.
+- Use `auto resource-status --resource NAME` to inspect one grant, or omit the flag to list all grants.
+
 ## 0.6.12 - 2026-12-16
 
 - Recover a blocked review-browser slot on the next acquisition, or by explicit reclaim, when Orca proves the exact local holder's dispatch settled, its process exited, and its terminal was released (#56). Keep live and unverifiable grants fenced; a worker's exit alone does not free gate or install grants.

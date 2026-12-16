@@ -63,7 +63,11 @@ function observeGrant(db, resource, observeHolder, skip = () => false) {
 }
 
 const currentProof = (observation, held) => observation?.token === held.token ? observation.proof : null;
-const holderDetails = (db, held, now, proof) => ({ holder: view(held), holderStatus: proof?.status ?? holderStatus(db, held, now), ...(proof ? { holderProof: proof } : {}) });
+const holderDetails = (db, held, now, proof) => ({
+  holder: view(held),
+  holderStatus: proof && proof.status !== "unproven" ? proof.status : holderStatus(db, held, now),
+  ...(proof ? { holderProof: proof } : {}),
+});
 // A released worker can no longer drive the review browser. It does not prove
 // that a separately launched install, gate, or other helper process stopped.
 const canReclaimWithNativeProof = (resource, proof) => resource === "review-browser" && proof?.status === "dead";
@@ -156,7 +160,8 @@ export function reclaimResource(db, { resource, now = Date.now(), observeHolder 
   });
 }
 
-export function listResources(db, { now = Date.now() } = {}) {
+export function listResources(db, { now = Date.now(), resource } = {}) {
   ensure(db);
-  return db.prepare("SELECT * FROM resource_grants ORDER BY resource").all().map((g) => ({ ...view(g), holderStatus: holderStatus(db, g, now) }));
+  const grants = resource === undefined ? db.prepare("SELECT * FROM resource_grants ORDER BY resource").all() : [grantRow(db, resource)].filter(Boolean);
+  return grants.map((g) => ({ ...view(g), holderStatus: holderStatus(db, g, now) }));
 }

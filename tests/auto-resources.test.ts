@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCommand } from "../src/auto/cli.mjs";
@@ -9,17 +9,21 @@ import { acquireResource, adoptResources, checkResource, listResources, reclaimR
 const T0 = 1_000_000;
 const TTL = 30 * 60_000;
 const R = "review-browser";
-const dispatchId = "ctx_deadholder";
-const session = "01234567-89ab-4def-8abc-0123456789ab";
+const dispatchId = "ctx_6583b1f39e10";
+const session = "58a9f2ea-2f62-458f-8937-19ccd4cc8247";
 const workerOwner = `orca_session_id:${session}`;
+const issue58Owner = "orca-session-58a9f2ea-2f62-458f-8937-19ccd4cc8247";
+const retrySession = "b7ac959d-d1aa-4f68-a2b4-a4a68bea1307";
 
-function nativeReceipt(state = "failed", stage = "settled") {
-  return { ok: true, result: {
-    dispatch: { id: dispatchId, status: "failed", hostScope: { kind: "local", hostId: "local" } },
-    worker: { dispatchId, state, stage },
-    projection: { dispatchId, host: { kind: "local", id: "local" }, outcome: state, liveness: { verdict: "exited" },
-      resource: { id: "wtr_exact", ownerDispatchId: dispatchId, terminalState: "released", state: "released", releaseState: "released" } },
-    terminalResource: { id: "wtr_exact", ownerDispatchId: dispatchId, ownershipState: "released", releaseState: "released", endpointIncarnation: `structured:${session}` },
+// Relevant fields from the actual Orca 1.4.309 worker-show --json --full for #58.
+function nativeReceipt(state = "failed", stage = "settled", id = dispatchId, endpointSession = session) {
+  return { id: "worker-show-request", ok: true, result: {
+    dispatch: { id, status: "failed", hostScope: { kind: "local", hostId: "local" }, processIncarnation: `structured:${endpointSession}`, retryOfDispatchId: id === dispatchId ? null : dispatchId },
+    worker: { dispatchId: id, state, stage },
+    projection: { id, dispatchId: id, host: { kind: "local", id: "local" }, outcome: state, liveness: { verdict: "exited", source: "resource_release" },
+      resource: { id: "wtr_e00fc104376e", ownerDispatchId: id, terminalState: "released", state: "released", releaseState: "released" } },
+    terminalResource: { id: "wtr_e00fc104376e", originDispatchId: id, ownerDispatchId: id, ownershipState: "released", releaseState: "released", endpointIncarnation: `structured:${endpointSession}` },
+    handedOnTo: null, terminal: null, observation: { status: "exited", exactWorker: true, addressable: false },
   } };
 }
 
@@ -42,6 +46,33 @@ const acquireNext = (resource = R) => ["resource-acquire", "--resource", resourc
 const reclaim = (resource = R) => ["resource-reclaim", "--resource", resource];
 
 describe("native resource holder proof", () => {
+  it.each(["resource-reclaim", "resource-acquire"])("accepts the exact #58 owner and native proof via %s", (command) => {
+    withGrantTest(({ run, dir, setExec }) => {
+      const db = openState(join(dir, "state.db"));
+      db.prepare("UPDATE runs SET lease_expires_at = ? WHERE issue = 1").run(T0);
+      db.close();
+      setExec(() => response());
+      expect(run(command === "resource-reclaim" ? reclaim() : acquireNext())).toMatchObject({ code: 0, result: {
+        reclaimed: { owner: issue58Owner, dispatchId, token: 1 },
+        holderProof: { status: "dead", state: "failed", stage: "settled", liveness: "exited", terminalState: "released" },
+      } });
+    }, R, issue58Owner, hostname());
+  });
+
+  it.each([
+    ["retry dispatch returned for the original", "ctx_retry", "dispatch-mismatch"],
+    ["different session behind the exact dispatch", dispatchId, "owner-session-mismatch"],
+  ])("refuses a %s", (_name, id, reason) => {
+    // A released replacement must not be used as proof for the old grant.
+    // Use an adverse settlement so neither refusal relies on outcome filtering.
+    withGrantTest(({ run, setExec }) => {
+      setExec(() => response(nativeReceipt("failed", "settled", id, retrySession)));
+      const holderProof = { status: "unproven", reason };
+      expect(run(reclaim())).toMatchObject({ code: 1, result: { code: "HOLDER_LIVE", holderProof } });
+      expect(run(acquireNext())).toMatchObject({ code: 1, result: { code: "RESOURCE_HELD", holder: { token: 1, owner: issue58Owner }, holderProof } });
+    }, R, issue58Owner);
+  });
+
   it.each([["failed", "settled"], ["stopped", "process_stopped"], ["abandoned", "abandoned"]])("automatically replaces a %s and released worker's browser grant", (state, stage) => {
     withGrantTest(({ run, setExec }) => {
       const calls: unknown[] = [];
@@ -77,24 +108,42 @@ describe("native resource holder proof", () => {
   });
 
   it.each([
-    ["missing dispatch", () => ({ status: 1, stdout: "" })],
-    ["unreadable response", () => ({ status: 0, stdout: "{" })],
-    ["unavailable CLI", () => { throw new Error("ENOENT"); }],
-    ["unknown liveness", () => { const x = nativeReceipt(); x.result.projection.liveness.verdict = "unverifiable"; return response(x); }],
-    ["unreleased terminal", () => { const x = nativeReceipt("abandoned", "abandoned"); x.result.projection.resource.terminalState = "retained"; return response(x); }],
-    ["wrong dispatch", () => { const x = nativeReceipt(); x.result.dispatch.id = "ctx_another"; return response(x); }],
-    ["handed-on terminal", () => { const x = nativeReceipt(); x.result.terminalResource.ownerDispatchId = "ctx_another"; return response(x); }],
-    ["wrong session", () => { const x = nativeReceipt(); x.result.terminalResource.endpointIncarnation = `structured:${session.replace("0123", "abcd")}`; return response(x); }],
-    ["foreign native host", () => { const x = nativeReceipt(); x.result.dispatch.hostScope.hostId = "foreign"; return response(x); }],
-    ["not settled", () => response(nativeReceipt("failed", "release_pending"))],
-  ])("fails closed on %s after the lease row is gone", (_name, exec) => {
+    ["missing dispatch", "worker-show-failed", () => ({ status: 1, stdout: "" })],
+    ["unreadable response", "worker-show-unreadable", () => ({ status: 0, stdout: "{" })],
+    ["unavailable CLI", "worker-show-failed", () => { throw new Error("ENOENT"); }],
+    ["unknown liveness", "worker-exit-unproven", () => { const x = nativeReceipt(); x.result.projection.liveness.verdict = "unverifiable"; return response(x); }],
+    ["unreleased terminal", "terminal-not-released", () => { const x = nativeReceipt("abandoned", "abandoned"); x.result.projection.resource.terminalState = "retained"; return response(x); }],
+    ["wrong dispatch", "dispatch-mismatch", () => { const x = nativeReceipt(); x.result.dispatch.id = "ctx_another"; return response(x); }],
+    ["handed-on terminal", "terminal-resource-mismatch", () => { const x = nativeReceipt(); x.result.terminalResource.ownerDispatchId = "ctx_another"; return response(x); }],
+    ["wrong dispatch session", "dispatch-session-mismatch", () => { const x = nativeReceipt(); x.result.dispatch.processIncarnation = `structured:${retrySession}`; return response(x); }],
+    ["foreign native host", "native-host-mismatch", () => { const x = nativeReceipt(); x.result.dispatch.hostScope.hostId = "foreign"; return response(x); }],
+    ["not settled", "worker-not-settled", () => response(nativeReceipt("failed", "release_pending"))],
+  ])("fails closed on %s after the lease row is gone", (_name, reason, exec) => {
     withGrantTest(({ run, setExec, dir }) => {
       const db = openState(join(dir, "state.db"));
       db.prepare("DELETE FROM runs WHERE issue = 1").run();
       db.close();
       setExec(exec);
-      expect(run(reclaim())).toMatchObject({ result: { code: "OWNERSHIP_UNCERTAIN" } });
-      expect(run(acquireNext())).toMatchObject({ result: { code: "RESOURCE_HELD", holderStatus: "uncertain", holder: { token: 1 } } });
+      const holderProof = { status: "unproven", reason };
+      expect(run(reclaim())).toMatchObject({ result: { code: "OWNERSHIP_UNCERTAIN", holderStatus: "uncertain", holderProof } });
+      expect(run(acquireNext())).toMatchObject({ result: { code: "RESOURCE_HELD", holderStatus: "uncertain", holder: { token: 1 }, holderProof } });
+    });
+  });
+
+  it("refuses a grant on another host without consulting local Orca", () => {
+    withGrantTest(({ run }) => {
+      expect(run(reclaim())).toMatchObject({ code: 1, result: { holderProof: { status: "unproven", reason: "grant-host-not-local" } } });
+    }, R, issue58Owner, "other-host");
+  });
+
+  it("lists all grants or only the exact resource named by --resource", () => {
+    withGrantTest(({ run }) => {
+      expect(run(acquireNext("gate:full")).code).toBe(0);
+      const status = (...options: string[]) => run(["resource-status", ...options]);
+      const all = status().result.grants;
+      expect(all.map((grant: { resource: string }) => grant.resource)).toEqual(["gate:full", R]);
+      expect(status("--resource", R)).toEqual({ code: 0, result: { ok: true, grants: [all[1]] } });
+      expect(status("--resource", "review")).toEqual({ code: 0, result: { ok: true, grants: [] } });
     });
   });
 
