@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.17 - 2026-12-16
+
+- Implement serialized review-browser queue: waiting workers are granted the slot in FIFO order without manual retry; a parked waiter does not need re-dispatch (#63). When a holder releases, the next waiter in queue is automatically served. Use `auto resource-queue-status --resource review-browser` to inspect queue position, or `resource-serve-next` to manually trigger serving the next waiter.
+- Extend `acquireResource` for `review-browser` to queue a waiter instead of returning `RESOURCE_HELD` when the slot is held by a different worker. Queueing never displaces the holder's grant: serving still requires the holder's exact release or a proven reclaim, so unproven, live and replaced holders stay fenced. Same-holder double-acquires still return `RESOURCE_HELD` as a logic error.
+- Tests verify FIFO queue order, automatic serving, dead/live waiter skipping, idempotency for duplicate waiter attempts, and that a contender parked behind an unproven, live or replaced holder does not take the grant.
+
 ## 0.6.15 - 2026-12-16
 
 - Identify unrelated review drafts by exact hash, length, first line, known holder status and browser location. Under a live review-browser grant, clear only a recorded unsent request whose exact holder Orca proves exited. Recovery runs on acquisition or reclaim with a live successor, or explicitly via `orca review-clear-draft`; every clear attempt records a hash-only audit receipt (#62).
