@@ -14,6 +14,7 @@ import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs"
 import { acquireResource, adoptResources, checkResource, listResources, reclaimResource, releaseResource } from "./resources.mjs";
 import { readCheckpoint, writeCheckpoint } from "./checkpoint.mjs";
 import { runRetrospective } from "../learn/retrospective.mjs";
+import { observeResourceHolder } from "../orca/resource-holder.mjs";
 
 export function parseFlags(argv) {
   const flags = {};
@@ -117,7 +118,7 @@ function transferDispatchRecord(stateDir, { issue, owner, runId, fromRunId }) {
   return { ok: true, rewrite: () => writeFileSync(file, `${JSON.stringify({ ...record, owner, runId, adoptedFrom: { owner: record.owner, runId: fromRunId } })}\n`) };
 }
 
-export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot), now = Date.now(), fetchIssue = fetchOneIssue, fetchPr = fetchOnePr, clock = () => Date.now(), afterLeaseAcquired = () => {} }) {
+export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot), now = Date.now(), fetchIssue = fetchOneIssue, fetchPr = fetchOnePr, clock = () => Date.now(), afterLeaseAcquired = () => {}, exec }) {
   const [command, ...rest] = argv;
   // Learning is proposal-only and must not acquire or retain a delivery lease.
   if (command === "retrospective") return runRetrospective(rest, { repoRoot });
@@ -230,14 +231,15 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       }
       const token = flags.token === undefined ? undefined : Number(flags.token);
       if (allowed.includes("token") && !Number.isInteger(token)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--token must be an integer" } };
+      const observeHolder = (grant) => observeResourceHolder(grant, { repoRoot, exec });
       let r;
       if (command === "resource-status") r = { ok: true, grants: listResources(db, { now }) };
-      else if (command === "resource-reclaim") r = reclaimResource(db, { resource: flags.resource, now });
+      else if (command === "resource-reclaim") r = reclaimResource(db, { resource: flags.resource, now, observeHolder });
       else if (command === "resource-adopt") r = flags["from-run"] ? adoptResources(db, { ...who, fromRunId: flags["from-run"], now }) : { ok: false, code: "INVALID_ARGS", error: "--from-run is required" };
       else if (command === "resource-release") r = releaseResource(db, { ...who, resource: flags.resource, token });
       else if (command === "resource-check") r = checkResource(db, { ...who, resource: flags.resource, token, now });
       else if (paused) r = { ok: false, code: "PAUSED" };
-      else r = acquireResource(db, { ...who, resource: flags.resource, dispatchId: flags.dispatch ?? null, host: flags.host, operation: flags.operation, now });
+      else r = acquireResource(db, { ...who, resource: flags.resource, dispatchId: flags.dispatch ?? null, host: flags.host, operation: flags.operation, now, observeHolder, clock, paused: () => isPaused(stateDir) });
       return { code: r.ok ? 0 : r.code === "INVALID_ARGS" ? 2 : 1, result: r };
     }
     if (command === "review-record" || command === "review-forget") {

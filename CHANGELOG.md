@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.12 - 2026-12-16
+
+- Recover a blocked review-browser slot on the next acquisition, or by explicit reclaim, when Orca proves the exact local holder's dispatch settled, its process exited, and its terminal was released (#56). Keep live and unverifiable grants fenced; a worker's exit alone does not free gate or install grants.
+
 ## 0.6.11 - 2026-12-15
 
 - Append one matching terminal retrospective after outcome-only automatic finalization without replacing the original observation or counting the run twice (#16). Only explicit terminal findings enter recurrence; staged handoff findings are not promoted automatically.
