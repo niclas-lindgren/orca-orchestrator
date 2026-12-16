@@ -293,3 +293,79 @@ describe("fenced resource grants", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("review-slot queue for serialized access (#63)", () => {
+  const setup = () => {
+    const db = openState(":memory:");
+    claimIssue(db, { issue: 1, owner: "holder", runId: "r1", now: T0 });
+    claimIssue(db, { issue: 2, owner: "waiter1", runId: "r2", now: T0 });
+    claimIssue(db, { issue: 3, owner: "waiter2", runId: "r3", now: T0 });
+    return db;
+  };
+
+  it("queues waiters in FIFO order for review-browser", () => {
+    const db = setup();
+    acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    const w1 = acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    const w2 = acquireResource(db, { resource: "review-browser", issue: 3, owner: "waiter2", runId: "r3", host: "h1", operation: "wait", now: T0 + 1 });
+    expect(w1).toMatchObject({ ok: true, queued: true, position: 1 });
+    expect(w2).toMatchObject({ ok: true, queued: true, position: 2 });
+  });
+
+  it("serves next live waiter when holder releases", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    const release = releaseResource(db, { resource: "review-browser", token: holder.grant.token, issue: 1, owner: "holder", runId: "r1", now: T0 + 1 });
+    expect(release).toMatchObject({ ok: true, served: { issue: 2 } });
+    expect(listResources(db, { now: T0 + 1 })[0]).toMatchObject({ issue: 2, token: 2 });
+  });
+
+  it("skips dead waiter and serves next live one", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 3, owner: "waiter2", runId: "r3", host: "h1", operation: "wait", now: T0 + 1 });
+    db.prepare("UPDATE runs SET state = 'FAILED', lease_expires_at = NULL WHERE issue = 2").run();
+    const release = releaseResource(db, { resource: "review-browser", token: holder.grant.token, issue: 1, owner: "holder", runId: "r1", now: T0 + 1 });
+    expect(release).toMatchObject({ ok: true, served: { issue: 3 } });
+  });
+
+  it("does not serve when next waiter's lease has expired", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    const expiredTime = T0 + 1 + TTL + 100;
+    db.prepare("UPDATE runs SET lease_expires_at = ? WHERE issue = 2").run(T0 + TTL);
+    const release = releaseResource(db, { resource: "review-browser", token: holder.grant.token, issue: 1, owner: "holder", runId: "r1", now: expiredTime });
+    expect(release).toMatchObject({ ok: true, already: false });
+    expect(listResources(db, { now: expiredTime })).toHaveLength(0);
+  });
+
+  it("prevents duplicate waiter entries for same run", () => {
+    const db = setup();
+    acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    const first = acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    const second = acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 2 });
+    expect(first).toMatchObject({ ok: true, queued: true, position: 1 });
+    expect(second).toMatchObject({ ok: true, queued: true, position: 1 });
+  });
+
+  it("maintains queue order through multiple releases", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    acquireResource(db, { resource: "review-browser", issue: 3, owner: "waiter2", runId: "r3", host: "h1", operation: "wait", now: T0 + 1 });
+    const r1 = releaseResource(db, { resource: "review-browser", token: holder.grant.token, issue: 1, owner: "holder", runId: "r1", now: T0 + 1 });
+    expect(r1.served.issue).toBe(2);
+    const r2 = releaseResource(db, { resource: "review-browser", token: r1.served.token, issue: 2, owner: "waiter1", runId: "r2", now: T0 + 1 });
+    expect(r2.served.issue).toBe(3);
+  });
+
+  it("handles unknown holder status (uncertain) during reclaim with queue", () => {
+    const db = setup();
+    const holder = acquireResource(db, { resource: "review-browser", issue: 1, owner: "holder", runId: "r1", host: "h1", operation: "send", now: T0 + 1, dispatchId: "ctx_123" });
+    acquireResource(db, { resource: "review-browser", issue: 2, owner: "waiter1", runId: "r2", host: "h1", operation: "wait", now: T0 + 1 });
+    expect(listResources(db, { now: T0 + 1 })[0]).toMatchObject({ holderStatus: "uncertain" });
+  });
+});

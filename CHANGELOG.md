@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.15 - 2026-12-16
+## 0.6.17 - 2026-12-16
 
 <<<<<<< HEAD
 - Identify unrelated review drafts by exact hash, length, first line, known holder status and browser location. Under a live review-browser grant, clear only a recorded unsent request whose exact holder Orca proves exited. Recovery runs on acquisition or reclaim with a live successor, or explicitly via `orca review-clear-draft`; every clear attempt records a hash-only audit receipt (#62).
