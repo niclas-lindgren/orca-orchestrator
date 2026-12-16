@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.14 - 2026-12-16
+
+- Refuse to use a different guard state store from a linked worktree, before a status or reclaim can silently succeed against an empty database (#60). Guard receipts report `repoRoot` and `stateDir` so a separate clone is visible.
+
 ## 0.6.13 - 2026-12-16
 
 - Reclaim stale review-browser grants owned by `orca-session-<uuid>` only when the existing native exit proof matches that exact session and dispatch (#58). Unproven observations now include a `holderProof.reason`; live or mismatched holders and potentially independent gate and install processes stay fenced.

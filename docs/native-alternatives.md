@@ -193,6 +193,15 @@ complete local grant owner label, including `orca-session-<uuid>`; it never foll
 the previous dispatch died. Orca cannot supply a grant-specific mismatch reason or list repository
 resource grants, so diagnosis and status filtering stay in the guard.
 
+## Shared guard store recheck (issue #60)
+
+On Orca **1.4.309**, CLI help, `agent-context --json`, host capabilities, bundled `orca-cli` and
+`orchestration` guides, and the [upstream CLI reference](https://github.com/stablyai/orca/blob/180d8d3b97a1c78400d1c76b9ae4b5aabb4a496b/docs/site/content/docs/cli/reference.mdx)
+show native managed-worktree addressing and lifecycle, not a repository-local lease or grant store.
+Keep Git's common directory as the store's checkout identity (also for worktrees not managed by Orca),
+and let the guard reject conflicting `stateDir` settings before SQLite or telemetry runs. This does
+not mirror Orca's worktree or worker state. Recheck on Orca upgrades.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

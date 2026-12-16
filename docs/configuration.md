@@ -10,7 +10,7 @@ configured guard path or turn mutable config into an authorization grant.
 |---|---|---|
 | `repo` | optional | `owner/name` for GitHub calls. Defaults to the `origin` remote. |
 | `defaultBranch` | optional (`main`) | The branch PRs target and `verify-head` fetches and compares against. |
-| `stateDir` | optional (`.local/auto`) | Where the lease database and dispatch records live. **Ignore it in git.** |
+| `stateDir` | optional (`.local/auto`) | Where the lease database and dispatch records live, relative to the checkout containing Git's common `.git` directory. **Ignore it in git.** |
 | `gate` | `verify-head`, worker task | `{ "command": "make", "args": ["check"] }`: the one local gate. The worker task and the independent final-head verification both read it, so they cannot name different commands. |
 | `review.projectId` / `review.projectName` | all `review-*` commands | The ChatGPT project every review and consult chat must live in. The id is the `g-p-...` segment of the project URL. |
 | `review.profileId` | optional | A browser profile id passed as `--profile` when `review-open` creates the review tab. Needs a host that controls its own browser; a desktop-bridged host cannot choose profiles, so `review-open` refuses with `PROFILE_NOT_CONTROLLABLE` instead of silently using the default profile. Pick the profile on the desktop in that case. |
@@ -22,6 +22,15 @@ configured guard path or turn mutable config into an authorization grant.
 | `workerInstructions` | optional | Lines added to the worker task, for example "Follow AGENTS.md and the docs it routes to." |
 | `protectedDomains` | `auth-check` | Kinds of change that need a human decision (see below). With none configured nothing is ever flagged: configure them. |
 | `autonomy.profile` | metadata (default: `controlled-execution`) | `product-manager` for proactive Campsty product discovery and proposal preparation, or `controlled-execution` for Hockey/operator-directed work. **Not a grant of write, dispatch, or merge authority.** |
+
+All linked worktrees of a checkout share one store. Other config settings may come from the worktree's
+`orca.config.json`, but its `stateDir` must resolve to the same directory as the main checkout's
+setting (default `.local/auto`). The guard refuses mismatches, paths outside the main checkout, and
+symlink redirects of the directory or `state.db` before opening state. To diagnose an empty result,
+check `repoRoot` and `stateDir` in the `auto` or `orca` guard receipt. A separate clone has a different
+Git common directory and its own store, even with the same remote; use the intended checkout or one
+of its linked worktrees to inspect its grants. A `STATE_DIR_MISMATCH` also reports `expectedStateDir`;
+align the worktree setting with the main checkout rather than reclaiming from an alternate store.
 
 The `learn` commands reuse the configured `stateDir` and repository slug (the repo from
 `repo` or `origin`). They store observations in `stateDir/learning.db`. Observations are

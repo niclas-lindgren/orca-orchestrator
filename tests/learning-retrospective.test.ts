@@ -233,6 +233,7 @@ describe("shared bounded learning retrospective", () => {
   });
 
   it("routes real CLI and Claude MCP calls to the same capture without changing lease state", () => {
+    execFileSync("git", ["init", "-q", root]);
     writeFileSync(join(root, "orca.config.json"), JSON.stringify({ repo: "example/project" }));
     const input = join(root, "input.json");
     writeFileSync(input, JSON.stringify(terminal()));
