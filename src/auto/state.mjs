@@ -565,3 +565,25 @@ export function getRun(db, issue) {
 export function isPaused(stateDir) {
   return existsSync(join(stateDir, "PAUSED"));
 }
+// Renew a task-local lease for a worker waiting on a serialized slot (like the review-browser).
+// Only renews if the worker is provably alive via native proof; never extends for dead or unknown owners.
+// Returns the renewed run or an error code.
+export function renewWaiterLease(db, { issue, owner, runId, ttlMs = DEFAULT_TTL_MS, now = Date.now, proof = null }) {
+  return immediate(db, () => {
+    const current = row(db, issue);
+    // Sample after obtaining the write lock.
+    const at = typeof now === "function" ? now() : now;
+    if (!current || !holds(current, owner, runId)) return { ok: false, code: "NOT_OWNER" };
+    if (current.owner === null) return { ok: false, code: "LEASE_NOT_HELD" };
+    // Native proof is required; fail closed on unknown or dead worker.
+    if (!proof) return { ok: false, code: "INVALID_ARGS", error: "native proof of worker liveness is required" };
+    if (proof.status !== "live") return { ok: false, code: "WORKER_NOT_LIVE", holderProof: proof };
+    db.prepare("UPDATE runs SET lease_expires_at = ?, heartbeat_at = ?, updated_at = ? WHERE issue = ?").run(
+      at + ttlMs,
+      at,
+      at,
+      issue,
+    );
+    return { ok: true, run: row(db, issue) };
+  });
+}

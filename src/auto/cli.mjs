@@ -7,7 +7,7 @@
 // command prints one JSON document and starts no worker.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handoverRun, recordReviewChat, claimIssue, getRun, isPaused, openState, recoverExpired, releaseLease, renewLease, resumeFounderPark, unbindNativeWorker } from "./state.mjs";
+import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handoverRun, recordReviewChat, claimIssue, getRun, isPaused, openState, recoverExpired, releaseLease, renewLease, renewWaiterLease, resumeFounderPark, unbindNativeWorker } from "./state.mjs";
 import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
@@ -314,8 +314,18 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       else if (result.code === "INVALID_ARGS") code = 2;
       return { code, result };
     }
-    if (!["claim", "renew", "release"].includes(command)) {
-      return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command ?? ""}`.trim() } };
+    if (command === "renew-waiter") {
+      const unknown = Object.keys(flags).filter((k) => !["issue", "owner", "run", "dispatch", "ttl-min"].includes(k));
+      if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
+      const who = lease(flags);
+      if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
+      if (!flags.dispatch) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--dispatch is required for native proof" } };
+      const ttlMs = flags["ttl-min"] ? Number(flags["ttl-min"]) * 60_000 : undefined;
+      if (ttlMs !== undefined && !(ttlMs > 0)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--ttl-min must be positive" } };
+      const observeHolder = (holder) => observeResourceHolder(holder, { repoRoot, exec });
+      const proof = observeHolder({ dispatchId: flags.dispatch, owner: who.owner, host: "local" });
+      const r = renewWaiterLease(db, { ...who, ttlMs, now, proof });
+      return { code: r.ok ? 0 : r.code === "INVALID_ARGS" ? 2 : 1, result: r };
     }
     const who = lease(flags);
     if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
