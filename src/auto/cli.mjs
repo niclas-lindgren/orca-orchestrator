@@ -7,7 +7,7 @@
 // command prints one JSON document and starts no worker.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handoverRun, recordReviewChat, claimIssue, getRun, isPaused, openState, recoverExpired, releaseLease, renewLease, resumeFounderPark, unbindNativeWorker } from "./state.mjs";
+import { adoptRun, bindNativeWorker, defaultStateDir, forgetReviewChat, handoverRun, recordReviewChat, claimIssue, getRun, isPaused, openState, recoverExpired, releaseLease, renewLease, renewWaiterLease, resumeFounderPark, unbindNativeWorker } from "./state.mjs";
 import { fetchIssue as fetchOneIssue } from "./selector.mjs";
 import { authCheck } from "./authcheck.mjs";
 import { fetchPr as fetchOnePr, repairRecord, repairStatus } from "./ledger.mjs";
@@ -313,6 +313,18 @@ export function runCommand(argv, { repoRoot, stateDir = defaultStateDir(repoRoot
       if (result.ok) code = 0;
       else if (result.code === "INVALID_ARGS") code = 2;
       return { code, result };
+    }
+    if (command === "renew-waiter") {
+      const unknown = Object.keys(flags).filter((k) => !["issue", "owner", "run", "worker-live", "ttl-min"].includes(k));
+      if (unknown.length) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown flag --${unknown[0]}` } };
+      const who = lease(flags);
+      if (who.error) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: who.error } };
+      if (flags["worker-live"] === undefined) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--worker-live must be true or false" } };
+      const workerLive = flags["worker-live"] === "true";
+      const ttlMs = flags["ttl-min"] ? Number(flags["ttl-min"]) * 60_000 : undefined;
+      if (ttlMs !== undefined && !(ttlMs > 0)) return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: "--ttl-min must be positive" } };
+      const r = renewWaiterLease(db, { ...who, ttlMs, now, workerLive });
+      return { code: r.ok ? 0 : 1, result: r };
     }
     if (!["claim", "renew", "release"].includes(command)) {
       return { code: 2, result: { ok: false, code: "INVALID_ARGS", error: `unknown command ${command ?? ""}`.trim() } };
