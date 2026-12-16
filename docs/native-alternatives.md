@@ -169,6 +169,22 @@ retrospective. Product telemetry is not an issue-scoped evidence ledger. Keep th
 retrospective and disposition-aware recurrence selection in the existing learning store; copy no native
 lifecycle state. Recheck on Orca upgrades.
 
+## Dead resource holder recheck (issue #56)
+
+On Orca **1.4.309**, `worker-show --json --full` supplies the dispatch, native liveness,
+terminal release and structured session identity. CLI help, `agent-context`, runtime capabilities,
+the bundled `orchestration` teardown and `orca-cli` guides, and [upstream orchestration docs and
+worker projection source](https://github.com/stablyai/orca/tree/21f57841cb74074fdafe2534d68cd8c824874513)
+confirm that settlement is not exit and abandonment alone does not stop the process. Orca releases
+its own terminals but knows nothing about our grants. The guard reads the exact local dispatch on
+contention or explicit reclaim, checks that the released terminal belonged to the grant's Orca
+session, and applies the evidence only to the unchanged fencing token. It does not copy native
+lifecycle state or run a sweeper. Native terminal release does not prove a separate gate, install,
+or helper process stopped; those grants remain held even when the guard can report a dead worker.
+No automatic lease renewal was added: Orca does not observe a waiter on our guard slot, and a
+parked worker without a wake cannot renew on demand. Existing opt-in `supervise` policy is unchanged.
+Recheck on upgrade; the native read and SQLite write are not one cross-system transaction.
+
 ## Native capabilities still not used
 
 1. **`orca reference add <PR url> --worktree …`.** Attaches review/issue links to the workspace natively.

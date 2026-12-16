@@ -7,8 +7,8 @@
 // dispatch, host) and carries a monotonic fence token. A timeout or silence never
 // releases it. Release needs the exact token and identity. Adoption moves a grant to
 // the adopting run under a NEW token (the old holder is fenced). A grant is reclaimed
-// without its holder only when the holder run provably no longer exists (no run row,
-// or a terminal run with no live lease); every other uncertainty refuses.
+// without its holder only with proof. A dispatch-backed grant needs exact native
+// exit evidence; the legacy path for grants without a dispatch is explicit only.
 const NAME = /^[a-z][a-z0-9:_.-]{0,63}$/;
 const TERMINAL = ["COMPLETE", "PARKED", "FAILED"];
 
@@ -34,38 +34,65 @@ function immediate(db, fn) {
 }
 
 const runRow = (db, issue) => db.prepare("SELECT * FROM runs WHERE issue = ?").get(issue) ?? null;
+const grantRow = (db, resource) => db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource);
+const sameHolder = (g, { issue, owner, runId, host, operation, dispatchId }) => g.issue === issue && g.owner === owner
+  && g.run_id === runId && g.host === host && g.operation === operation && g.dispatch_id === dispatchId;
 const liveHolder = (r, owner, runId, now) => Boolean(r && r.owner === owner && r.run_id === runId && r.lease_expires_at !== null && r.lease_expires_at > now);
 const view = (g) => ({ resource: g.resource, token: g.token, issue: g.issue, owner: g.owner, runId: g.run_id, dispatchId: g.dispatch_id, host: g.host, operation: g.operation, grantedAt: g.granted_at });
 
 /** How certain the guard is about a grant's holder. Never "released": only the holder or a proof releases. */
 export function holderStatus(db, grant, now) {
   const r = runRow(db, grant.issue);
-  if (!r) return "gone";
-  if (r.run_id === grant.run_id && r.owner === grant.owner && r.lease_expires_at !== null && r.lease_expires_at > now) return "live";
-  if (TERMINAL.includes(r.state) && !(r.lease_expires_at !== null && r.lease_expires_at > now)) return "gone";
+  if (liveHolder(r, grant.owner, grant.run_id, now)) return "live";
+  if (grant.dispatch_id) return "uncertain"; // A terminal/missing lease row is not native exit proof.
+  if (!r || (TERMINAL.includes(r.state) && !(r.lease_expires_at !== null && r.lease_expires_at > now))) return "gone";
   return "uncertain";
 }
 
 const bad = (error) => ({ ok: false, code: "INVALID_ARGS", error });
 function checkName(resource) { return NAME.test(String(resource ?? "")) ? null : bad("--resource must match [a-z][a-z0-9:_.-]{0,63}"); }
 
-export function acquireResource(db, { resource, issue, owner, runId, dispatchId = null, host, operation, now = Date.now() }) {
+// Observe outside the write lock; the observed token must still be current when
+// acting. Any replacement or adoption gets a different token.
+function observeGrant(db, resource, observeHolder, skip = () => false) {
+  if (!observeHolder) return null;
+  ensure(db);
+  const grant = grantRow(db, resource);
+  if (!grant?.dispatch_id || skip(grant)) return null;
+  return { token: grant.token, proof: observeHolder(view(grant)) };
+}
+
+const currentProof = (observation, held) => observation?.token === held.token ? observation.proof : null;
+const holderDetails = (db, held, now, proof) => ({ holder: view(held), holderStatus: proof?.status ?? holderStatus(db, held, now), ...(proof ? { holderProof: proof } : {}) });
+// A released worker can no longer drive the review browser. It does not prove
+// that a separately launched install, gate, or other helper process stopped.
+const canReclaimWithNativeProof = (resource, proof) => resource === "review-browser" && proof?.status === "dead";
+
+export function acquireResource(db, { resource, issue, owner, runId, dispatchId = null, host, operation, now = Date.now(), observeHolder, clock = () => now, paused = () => false }) {
   const invalid = checkName(resource) ?? (!host ? bad("--host is required") : !operation ? bad("--operation is required") : null);
   if (invalid) return invalid;
+  const request = { issue, owner, runId, host, operation, dispatchId };
+  if (!liveHolder(runRow(db, issue), owner, runId, now)) return { ok: false, code: "LEASE_LOST" };
+  const observation = observeGrant(db, resource, observeHolder, (g) => sameHolder(g, request));
   return immediate(db, () => {
-    if (!liveHolder(runRow(db, issue), owner, runId, now)) return { ok: false, code: "LEASE_LOST" };
-    const held = db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource);
+    if (paused()) return { ok: false, code: "PAUSED" };
+    const at = observation ? clock() : now;
+    if (!liveHolder(runRow(db, issue), owner, runId, at)) return { ok: false, code: "LEASE_LOST" };
+    const held = grantRow(db, resource);
+    let reclaimed;
     if (held) {
-      const same = held.issue === issue && held.owner === owner && held.run_id === runId && held.host === host && held.operation === operation && (held.dispatch_id ?? null) === (dispatchId ?? null);
-      if (same) return { ok: true, already: true, grant: view(held) };
-      return { ok: false, code: "RESOURCE_HELD", holder: view(held), holderStatus: holderStatus(db, held, now) };
+      if (sameHolder(held, request)) return { ok: true, already: true, grant: view(held) };
+      const proof = currentProof(observation, held);
+      if (!canReclaimWithNativeProof(resource, proof)) return { ok: false, code: "RESOURCE_HELD", ...holderDetails(db, held, at, proof) };
+      db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
+      reclaimed = { reclaimed: view(held), holderProof: proof };
     }
     const last = db.prepare("SELECT last FROM resource_tokens WHERE resource = ?").get(resource)?.last ?? 0;
     const token = last + 1;
     db.prepare("INSERT INTO resource_tokens (resource, last) VALUES (?, ?) ON CONFLICT(resource) DO UPDATE SET last = excluded.last").run(resource, token);
     db.prepare("INSERT INTO resource_grants (resource, token, issue, owner, run_id, dispatch_id, host, operation, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(resource, token, issue, owner, runId, dispatchId, host, operation, now);
-    return { ok: true, already: false, grant: view(db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource)) };
+      .run(resource, token, issue, owner, runId, dispatchId, host, operation, at);
+    return { ok: true, already: false, grant: view(grantRow(db, resource)), ...reclaimed };
   });
 }
 
@@ -111,17 +138,21 @@ export function adoptResources(db, { issue, owner, runId, fromRunId, now = Date.
   });
 }
 
-/** Reclaim a grant only when its holder provably no longer exists; anything uncertain refuses. */
-export function reclaimResource(db, { resource, now = Date.now() }) {
+/** Reclaim a grant only with proof. Never apply a proof to a replacement grant. */
+export function reclaimResource(db, { resource, now = Date.now(), observeHolder }) {
   const invalid = checkName(resource);
   if (invalid) return invalid;
+  const observation = observeGrant(db, resource, observeHolder);
   return immediate(db, () => {
-    const held = db.prepare("SELECT * FROM resource_grants WHERE resource = ?").get(resource);
+    const held = grantRow(db, resource);
     if (!held) return { ok: true, already: true };
-    const status = holderStatus(db, held, now);
-    if (status !== "gone") return { ok: false, code: status === "live" ? "HOLDER_LIVE" : "OWNERSHIP_UNCERTAIN", holder: view(held), holderStatus: status };
+    const proof = currentProof(observation, held);
+    const details = holderDetails(db, held, now, proof);
+    if (!canReclaimWithNativeProof(resource, proof) && (details.holderStatus !== "gone" || (observation && observation.token !== held.token))) {
+      return { ok: false, code: details.holderStatus === "live" ? "HOLDER_LIVE" : "OWNERSHIP_UNCERTAIN", ...details };
+    }
     db.prepare("DELETE FROM resource_grants WHERE resource = ?").run(resource);
-    return { ok: true, already: false, reclaimed: view(held) };
+    return { ok: true, already: false, reclaimed: view(held), ...(proof ? { holderProof: proof } : {}) };
   });
 }
 
