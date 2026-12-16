@@ -69,7 +69,10 @@ describe("native resource holder proof", () => {
       setExec(() => response(nativeReceipt("failed", "settled", id, retrySession)));
       const holderProof = { status: "unproven", reason };
       expect(run(reclaim())).toMatchObject({ code: 1, result: { code: "HOLDER_LIVE", holderProof } });
-      expect(run(acquireNext())).toMatchObject({ code: 1, result: { code: "RESOURCE_HELD", holder: { token: 1, owner: issue58Owner }, holderProof } });
+      // #63: a different worker is parked in the review-browser queue instead of being refused,
+      // and the unproven holder keeps the grant — queueing never displaces it.
+      expect(run(acquireNext())).toMatchObject({ code: 0, result: { ok: true, queued: true, position: 1, totalWaiters: 1 } });
+      expect(run(["resource-status", "--resource", R]).result.grants).toMatchObject([{ token: 1, owner: issue58Owner }]);
     }, R, issue58Owner);
   });
 
@@ -103,7 +106,9 @@ describe("native resource holder proof", () => {
       receipt.result.projection.liveness.verdict = "live";
       setExec(() => response(receipt));
       expect(run(reclaim())).toMatchObject({ result: { code: "HOLDER_LIVE" } });
-      expect(run(acquireNext())).toMatchObject({ result: { code: "RESOURCE_HELD", holderStatus: "live" } });
+      // The live native holder is never displaced; the contender only waits in the queue.
+      expect(run(acquireNext())).toMatchObject({ code: 0, result: { ok: true, queued: true, position: 1, totalWaiters: 1 } });
+      expect(run(["resource-status", "--resource", R]).result.grants).toMatchObject([{ token: 1, owner: workerOwner }]);
     });
   });
 
@@ -126,7 +131,9 @@ describe("native resource holder proof", () => {
       setExec(exec);
       const holderProof = { status: "unproven", reason };
       expect(run(reclaim())).toMatchObject({ result: { code: "OWNERSHIP_UNCERTAIN", holderStatus: "uncertain", holderProof } });
-      expect(run(acquireNext())).toMatchObject({ result: { code: "RESOURCE_HELD", holderStatus: "uncertain", holder: { token: 1 }, holderProof } });
+      // Fail-closed: the unproven holder is never displaced, so the contender is only parked in the queue.
+      expect(run(acquireNext())).toMatchObject({ code: 0, result: { ok: true, queued: true, position: 1, totalWaiters: 1 } });
+      expect(run(["resource-status", "--resource", R]).result.grants).toMatchObject([{ token: 1, holderStatus: "uncertain" }]);
     });
   });
 
@@ -166,7 +173,12 @@ describe("native resource holder proof", () => {
         } finally { db.close(); }
       });
       const result = run(command === "resource-acquire" ? acquireNext() : reclaim());
-      expect(result).toMatchObject({ code: 1, result: { holder: { token: 2 } } });
+      if (command === "resource-acquire") {
+        // The discarded proof cannot reclaim; the contender is parked behind the replacement grant.
+        expect(result).toMatchObject({ code: 0, result: { ok: true, queued: true, position: 1, totalWaiters: 1 } });
+      } else {
+        expect(result).toMatchObject({ code: 1, result: { holder: { token: 2 } } });
+      }
       expect(run(["resource-status"]).result.grants).toMatchObject([{ token: 2, operation: "replacement" }]);
     });
   });
@@ -198,12 +210,14 @@ describe("fenced resource grants", () => {
   const acq = (db: ReturnType<typeof openState>, issue = 1, owner = "a", runId = "r1", extra = {}) =>
     acquireResource(db, { resource: R, issue, owner, runId, host: "h1", operation: "review-send", now: T0 + 1, ...extra });
 
-  it("grants once, is idempotent for the same holder and refuses a double grant", () => {
+  it("grants once, is idempotent for the same holder, queues a different contender and refuses a same-holder re-acquire", () => {
     const db = setup();
     const first = acq(db);
     expect(first).toMatchObject({ ok: true, already: false, grant: { token: 1, issue: 1 } });
     expect(acq(db)).toMatchObject({ ok: true, already: true, grant: { token: 1 } });
-    expect(acq(db, 2, "b", "r2")).toMatchObject({ ok: false, code: "RESOURCE_HELD", holder: { issue: 1 }, holderStatus: "live" });
+    // #63: a different worker queues behind the live holder; the single grant itself never doubles.
+    expect(acq(db, 2, "b", "r2")).toMatchObject({ ok: true, queued: true, position: 1, totalWaiters: 1 });
+    expect(listResources(db, { now: T0 + 1 })).toMatchObject([{ resource: R, token: 1, issue: 1, holderStatus: "live" }]);
     expect(acq(db, 1, "a", "r1", { operation: "review-wait" })).toMatchObject({ code: "RESOURCE_HELD" });
   });
 
